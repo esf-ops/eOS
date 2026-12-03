@@ -5703,3 +5703,17 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 
 ---
 
+### 424. Live Inventory — remnant quote handoff, size overlay, freshness (no allocate)
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-03 |
+| **Remnant quote** | Layout → **Internal Estimate handoff** only. Live Inventory writes a 2h TTL `sessionStorage` draft (`li.quotePrefill.v1`) with piece identity + layout rectangles, then opens `VITE_INTERNAL_ESTIMATE_URL` (default `https://internal.eliteosfab.com`). IE consumes once on a blank estimate (no `?quoteId=`), sets material group **Remnant** for remnant stock (else Group Promo), guided pieces from layout L×W, and a banner stating stock was **not** allocated. Pricing stays `calculateQuote` / Remnant $/sf in `quoteCalculator.js` — **no** Live Inventory calculate route, **no** parallel quote engine, **no** pricing from stone % / offcut. |
+| **Size overlay** | Color cards expose `largest_remnant_long_in` / `largest_remnant_short_in` (additive fields on `/color-programs`) and show a glanceable L×W badge on the swatch. Overall `largest_piece_*` unchanged. |
+| **Freshness** | Fix summary parse to use `body.summary` (was dropping `last_sync`). Hero shows “updated N min ago”; tab `visibilitychange` re-GETs summary/filters/color-programs only — **never** triggers Slabsmith ingest. |
+| **Moraware allocate** | **Not built.** Read-only gap report: `backend-core/src/scripts/slabInventory/auditMorawareSerialCoverage.js`. Brain has no SerialNumber mirror; piece-in-a-note is not identity. Allocate / consume / remnant-return writeback requires explicit approval after serial sync + exact inventory_id mapping. |
+| **Limits** | Prefill requires the user also has Internal Estimate (`quote`) head access; opens in a new tab. Does not hold/reserve inventory. Does not merge Slab+Remnant color cards (separate follow-up). |
+| **Revisit trigger** | Moraware serial mirror lands; remnant public price sheet; merging split Promo/Remnant color tiles; paint-match / visual. |
+
+---
+

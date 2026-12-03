@@ -25,6 +25,13 @@ type Props = {
   title: string;
   subtitle?: string;
   job?: { lengthIn: number; widthIn: number } | null;
+  /** When set, shows "Quote …" that hands layout pieces to Internal Estimate. */
+  quoteLabel?: string | null;
+  onQuote?: (payload: {
+    layoutPieces: Array<{ label: string; lengthIn: number; widthIn: number }>;
+    usedSqft: number;
+    stoneSqft: number;
+  }) => void;
   onClose: () => void;
 };
 
@@ -251,7 +258,18 @@ function drawLayout(ctx: CanvasRenderingContext2D, img: HTMLImageElement, stone:
 let seq = 0;
 const newId = () => `p${Date.now().toString(36)}${(seq++).toString(36)}`;
 
-export default function LayoutView({ imageUrl, lengthIn, widthIn, geometry, title, subtitle, job, onClose }: Props) {
+export default function LayoutView({
+  imageUrl,
+  lengthIn,
+  widthIn,
+  geometry,
+  title,
+  subtitle,
+  job,
+  quoteLabel,
+  onQuote,
+  onClose,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -795,6 +813,31 @@ export default function LayoutView({ imageUrl, lengthIn, widthIn, geometry, titl
               <button type="button" className="li-action" onClick={exportPng} disabled={!stone}>
                 Save image
               </button>
+              {onQuote && quoteLabel ? (
+                <button
+                  type="button"
+                  className="li-action primary"
+                  disabled={!pieces.length || problems > 0}
+                  title={
+                    problems > 0
+                      ? "Fix red pieces (fit / overlap) before quoting"
+                      : "Opens Internal Estimate with these piece sizes — does not allocate stock"
+                  }
+                  onClick={() =>
+                    onQuote({
+                      layoutPieces: pieces.map((p) => ({
+                        label: p.label,
+                        lengthIn: p.lengthIn,
+                        widthIn: p.widthIn,
+                      })),
+                      usedSqft: usage?.usedSqft ?? 0,
+                      stoneSqft: usage?.stoneSqft ?? 0,
+                    })
+                  }
+                >
+                  {quoteLabel}
+                </button>
+              ) : null}
             </div>
           </aside>
         </div>

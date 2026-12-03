@@ -34,7 +34,8 @@ import {
   SLAB_INVENTORY_HEAD_SLUG,
   SORT_COLUMNS,
   SOURCE_PRICE_GROUP_LABEL,
-  summarizeActiveRows
+  summarizeActiveRows,
+  summarizeColorDimensions
 } from "./slabInventoryApi.js";
 import {
   countActiveInventoryRows,
@@ -1414,6 +1415,36 @@ const ASSET_INACTIVE = {
   assert.ok(maxInListLen <= SLAB_IMAGE_ID_CHUNK_SIZE, "external_slab_id .in() lists are chunked");
   assert.deepEqual(await fetchSlabImagesForInventoryRows(mockDb, scope, [], "*"), [], "no rows → no image query");
   console.log("ok: slab_images load covers all active slabs past the 1000-row cap");
+}
+
+/* ── Remnant-specific largest piece dims for tile overlays ── */
+{
+  const key = makeColorKey("Bayshore Sand", "Q Quartz", "Promo");
+  const cards = [{ color_key: key, color_name: "Bayshore Sand" }];
+  const rows = [
+    {
+      color_name: "Bayshore Sand",
+      material_name: "Q Quartz",
+      price_group: "Promo",
+      source_inventory_type: "Slab",
+      length_actual_in: 130,
+      width_actual_in: 65,
+    },
+    {
+      color_name: "Bayshore Sand",
+      material_name: "Q Quartz",
+      price_group: "Promo",
+      source_inventory_type: "Remnant",
+      length_actual_in: 48,
+      width_actual_in: 26,
+    },
+  ];
+  const out = summarizeColorDimensions(cards, rows);
+  assert.equal(out[0].largest_piece_long_in, 130);
+  assert.equal(out[0].largest_piece_short_in, 65);
+  assert.equal(out[0].largest_remnant_long_in, 48);
+  assert.equal(out[0].largest_remnant_short_in, 26);
+  console.log("ok: summarizeColorDimensions remnant vs overall largest");
 }
 
 console.log("\nslabInventoryApi: all visual asset helper tests passed");

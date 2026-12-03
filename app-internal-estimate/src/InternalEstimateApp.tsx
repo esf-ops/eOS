@@ -37,6 +37,10 @@ import VisualLayoutCanvas, {
   visualLayoutKeysForRooms
 } from "./VisualLayoutCanvas";
 import { resolveAccessToken } from "./lib/authSession";
+import {
+  applyLiveInventoryQuotePrefill,
+  consumeLiveInventoryQuotePrefill,
+} from "./lib/liveInventoryPrefill";
 import { QuoteFilesPanel } from "./QuoteFilesPanel";
 import {
   buildCustomerEstimateDisplayModel
@@ -456,6 +460,8 @@ export default function InternalEstimateApp() {
     Object.fromEntries(MATERIAL_GROUPS.map((g) => [g, ""]))
   );
   const [customerFacingNotes, setCustomerFacingNotes] = useState("");
+  /** One-shot banner after Live Inventory layout → estimate handoff. */
+  const [liveInventoryPrefillBanner, setLiveInventoryPrefillBanner] = useState<string | null>(null);
   const [customLineRows, setCustomLineRows] = useState<CustomLineRow[]>([]);
   const [customLineUndo, setCustomLineUndo] = useState<CustomLineRow[] | null>(null);
   const [eliteColors, setEliteColors] = useState<EliteProgramColorRow[]>([]);
@@ -685,6 +691,18 @@ export default function InternalEstimateApp() {
       urlQuoteId !== null && sessionToken !== null && quoteHydrationStatus === "loading";
     if (!hydrationPending) setInitialBootDone(true);
   }, [initialBootDone, sessionResolved, sessionToken, urlQuoteId, quoteHydrationStatus]);
+
+  // Live Inventory layout handoff: only on a blank new estimate (no ?quoteId=).
+  useEffect(() => {
+    if (!sessionResolved || urlQuoteId) return;
+    const prefill = consumeLiveInventoryQuotePrefill();
+    if (!prefill) return;
+    const applied = applyLiveInventoryQuotePrefill(prefill);
+    setRoomDrafts([applied.room]);
+    setProjectName((prev) => prev.trim() || applied.projectName);
+    setLiveInventoryPrefillBanner(applied.banner);
+    setSaveIntent("create");
+  }, [sessionResolved, urlQuoteId]);
 
   const workflowSectionIds = useMemo(() => WORKFLOW_SECTIONS.map((s) => s.id), []);
   const setRailActiveSection = useWorkflowRailScrollSpy(workflowSectionIds, [roomDrafts.length]);
@@ -3090,6 +3108,21 @@ export default function InternalEstimateApp() {
               ))}
             </ul>
           ) : null}
+        </div>
+      ) : null}
+
+      {liveInventoryPrefillBanner ? (
+        <div className="ie-url-banner is-loaded" role="status">
+          <p className="ie-url-banner-title">Started from Live Inventory</p>
+          <p className="ie-url-banner-copy">{liveInventoryPrefillBanner}</p>
+          <button
+            type="button"
+            className="ghost"
+            style={{ marginTop: 8 }}
+            onClick={() => setLiveInventoryPrefillBanner(null)}
+          >
+            Dismiss
+          </button>
         </div>
       ) : null}
 

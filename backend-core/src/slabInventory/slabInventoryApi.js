@@ -916,7 +916,7 @@ export function summarizeColorDimensions(cards, rows, geometryMap = new Map(), f
   const stats = new Map();
   for (const r of Array.isArray(rows) ? rows : []) {
     const key = makeColorKey(r.color_name, r.material_name, r.price_group);
-    const s = stats.get(key) ?? { long: null, short: null, fitCount: 0 };
+    const s = stats.get(key) ?? { long: null, short: null, remLong: null, remShort: null, fitCount: 0 };
     const L = Number(r.length_actual_in);
     const W = Number(r.width_actual_in);
     if (L > 0 && W > 0) {
@@ -925,6 +925,10 @@ export function summarizeColorDimensions(cards, rows, geometryMap = new Map(), f
       if (s.long == null || long * short > s.long * s.short) {
         s.long = long;
         s.short = short;
+      }
+      if (trimStr(r.source_inventory_type) === "Remnant" && (s.remLong == null || long * short > s.remLong * s.remShort)) {
+        s.remLong = long;
+        s.remShort = short;
       }
     }
     if (fit && rowMatchesFitType(r, fit.type) && pieceFitsJob(geometryFor(geometryMap, r), r, fit.lengthIn, fit.widthIn)) {
@@ -938,6 +942,8 @@ export function summarizeColorDimensions(cards, rows, geometryMap = new Map(), f
       ...c,
       largest_piece_long_in: s?.long != null ? Math.round(s.long * 10) / 10 : null,
       largest_piece_short_in: s?.short != null ? Math.round(s.short * 10) / 10 : null,
+      largest_remnant_long_in: s?.remLong != null ? Math.round(s.remLong * 10) / 10 : null,
+      largest_remnant_short_in: s?.remShort != null ? Math.round(s.remShort * 10) / 10 : null,
       ...(fit ? { fit_count: s?.fitCount ?? 0 } : {}),
     };
   });

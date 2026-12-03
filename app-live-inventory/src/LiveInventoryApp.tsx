@@ -9,6 +9,11 @@ import { IconArrow, IconDownload, IconLayout, IconRuler, IconSearch, TileMedia, 
 import { apiGet, ApiError } from "./lib/api";
 import { browseImageUrl, enrichColorProgramImages } from "./lib/enrichColorImages";
 import { parseJobSize, pieceFitsJob, type JobSize } from "./lib/fit";
+import {
+  buildLiveInventoryQuotePrefill,
+  internalEstimateUrl,
+  saveLiveInventoryQuotePrefill,
+} from "./lib/quotePrefill";
 import { getSupabase } from "./lib/supabase";
 
 const EOS_LOGO_URL =
@@ -31,6 +36,8 @@ type ColorProgram = {
   representative_thumbnail_url: string | null;
   largest_piece_long_in?: number | null;
   largest_piece_short_in?: number | null;
+  largest_remnant_long_in?: number | null;
+  largest_remnant_short_in?: number | null;
   swatch_url?: string | null;
 };
 
@@ -81,7 +88,7 @@ type Summary = {
 
 type ToolId = "measure" | "layout" | "download";
 
-const COMING_TOOLS = ["Paint match", "Inquire", "Wishlist", "Email", "Get a quote", "3D / AR"];
+const COMING_TOOLS = ["Paint match", "Inquire", "Wishlist", "Email", "3D / AR"];
 
 const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
 
@@ -123,16 +130,16 @@ function usableLabel(piece: Piece) {
   return fmtSize(g.usable_long_in, g.usable_short_in);
 }
 
-function syncAgeLabel(iso: string | null | undefined) {
+function syncAgeLabel(iso: string | null | undefined, nowMs = Date.now()) {
   if (!iso) return null;
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return null;
-  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
-  if (mins < 2) return "Synced just now";
-  if (mins < 60) return `Synced ${mins} min ago`;
+  const mins = Math.max(0, Math.round((nowMs - t) / 60000));
+  if (mins < 2) return "Updated just now";
+  if (mins < 60) return `Updated ${mins} min ago`;
   const hrs = Math.round(mins / 60);
-  if (hrs < 36) return `Synced ${hrs}h ago`;
-  return `Synced ${Math.round(hrs / 24)}d ago`;
+  if (hrs < 36) return `Updated ${hrs}h ago`;
+  return `Updated ${Math.round(hrs / 24)}d ago`;
 }
 
 function ColorTile({
@@ -147,8 +154,25 @@ function ColorTile({
   onOpen: () => void;
 }) {
   const size = fmtSize(p.largest_piece_long_in, p.largest_piece_short_in);
+  const remnantSize = fmtSize(p.largest_remnant_long_in, p.largest_remnant_short_in);
   const showSlabs = typeFilter !== "Remnant" && p.slab_count > 0;
   const showRemnants = typeFilter !== "Slab" && p.remnant_count > 0;
+  const overlaySize =
+    typeFilter === "Remnant"
+      ? remnantSize || size
+      : typeFilter === "Slab"
+        ? size
+        : remnantSize && p.remnant_count > 0 && p.slab_count === 0
+          ? remnantSize
+          : remnantSize && showRemnants
+            ? remnantSize
+            : size;
+  const overlayLabel =
+    typeFilter === "Remnant" || (showRemnants && !showSlabs)
+      ? overlaySize
+      : showRemnants && remnantSize
+        ? `Remnant ${remnantSize}`
+        : overlaySize;
   return (
     <button type="button" className="li-tile" role="listitem" onClick={onOpen}>
       <TileMedia
@@ -163,6 +187,7 @@ function ColorTile({
           {fitCount == null && showSlabs ? <span className="li-chip">{plural(p.slab_count, "slab")}</span> : null}
           {fitCount == null && showRemnants ? <span className="li-chip">{plural(p.remnant_count, "remnant")}</span> : null}
         </div>
+        {overlayLabel ? <span className="li-tile-dim">{overlayLabel}</span> : null}
         <span className="li-tile-cta">
           View pieces <IconArrow />
         </span>
@@ -207,6 +232,7 @@ export default function LiveInventoryApp() {
   /** Color list per thickness (0 = any) so switching back is instant; always revalidated. */
   const programsCacheRef = useRef(new Map<number, ColorProgram[]>());
   const [refreshing, setRefreshing] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
   const [selectedColor, setSelectedColor] = useState<ColorProgram | null>(null);
@@ -397,25 +423,68 @@ export default function LiveInventoryApp() {
     };
   }, [token, thicknessMm]);
 
+  const loadFiltersAndSummary = useCallback(async (accessToken: string) => {
+    const [fil, sumBody] = await Promise.all([
+      apiGet(`/api/slab-inventory/filters?source=${INVENTORY_SOURCE}`, accessToken) as Promise<{ filters?: Filters }>,
+      apiGet(`/api/slab-inventory/summary?source=${INVENTORY_SOURCE}`, accessToken) as Promise<{ summary?: Summary }>,
+    ]);
+    setFilters(fil.filters || null);
+    setSummary(sumBody.summary ?? null);
+  }, []);
+
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
-    (apiGet(`/api/slab-inventory/filters?source=${INVENTORY_SOURCE}`, token) as Promise<{ filters?: Filters }>)
-      .then((fil) => {
-        if (!cancelled) setFilters(fil.filters || null);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e instanceof ApiError ? e.message : String(e));
-      });
-    (apiGet(`/api/slab-inventory/summary?source=${INVENTORY_SOURCE}`, token) as Promise<Summary>)
-      .then((sum) => {
-        if (!cancelled) setSummary(sum);
-      })
-      .catch(() => undefined);
+    void loadFiltersAndSummary(token).catch((e) => {
+      if (!cancelled) setError(e instanceof ApiError ? e.message : String(e));
+    });
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, loadFiltersAndSummary]);
+
+  // Keep "Updated N min ago" honest without refetching.
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Soft refresh when the tab becomes visible again (read-only GETs — never triggers Slabsmith ingest).
+  useEffect(() => {
+    if (!token) return;
+    let last = 0;
+    const onVis = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - last < 5000) return;
+      last = now;
+      void loadFiltersAndSummary(token).catch(() => undefined);
+      // Re-trigger color-programs by bumping thickness dependency via a silent refresh path:
+      setRefreshing(true);
+      const thicknessQs = thicknessMm ? `&thickness_mm=${thicknessMm}` : "";
+      void (apiGet(`/api/slab-inventory/color-programs?source=${INVENTORY_SOURCE}${thicknessQs}`, token) as Promise<{
+        color_programs?: ColorProgram[];
+      }>)
+        .then(async (body) => {
+          let next = body.color_programs || [];
+          try {
+            const enrich = (await apiGet(
+              `/api/slab-inventory/color-programs?source=${IMAGE_ENRICH_SOURCE}`,
+              token
+            )) as { color_programs?: ColorProgram[] };
+            next = enrichColorProgramImages(next, enrich.color_programs || []);
+          } catch {
+            /* enrich is cosmetic */
+          }
+          programsCacheRef.current.set(thicknessMm ?? 0, next);
+          setPrograms(next);
+        })
+        .catch(() => undefined)
+        .finally(() => setRefreshing(false));
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [token, thicknessMm, loadFiltersAndSummary]);
 
   const visiblePrograms = useMemo(() => {
     const q = debouncedSearch.toLowerCase();
@@ -619,7 +688,7 @@ export default function LiveInventoryApp() {
     );
   }
 
-  const syncLabel = syncAgeLabel(summary?.last_sync?.finished_at);
+  const syncLabel = syncAgeLabel(summary?.last_sync?.finished_at, nowTick);
   const activePiece = selectedPiece;
   const filtersActive = Boolean(
     search || typeFilter !== "all" || material || priceGroup || thicknessMm || jobLength || jobWidth
@@ -657,7 +726,7 @@ export default function LiveInventoryApp() {
         </div>
         <div className="li-live" title={summary?.last_sync?.finished_at || undefined}>
           <span className="li-live-dot" aria-hidden />
-          Live{syncLabel ? ` · ${syncLabel.replace(/^Synced /, "synced ")}` : ""}
+          Live{syncLabel ? ` · ${syncLabel.replace(/^Updated /, "updated ")}` : ""}
         </div>
       </header>
 
@@ -928,7 +997,7 @@ export default function LiveInventoryApp() {
       {selectedColor ? (
         <div className="li-lightbox-backdrop" role="presentation" onClick={closeColor}>
           <div
-            className="li-lightbox"
+            className={`li-lightbox${picks.length ? " li-lightbox--tray" : ""}`}
             role="dialog"
             aria-modal="true"
             aria-label={selectedColor.color_name || "Color detail"}
@@ -1160,6 +1229,37 @@ export default function LiveInventoryApp() {
             .filter(Boolean)
             .join(" · ")}
           job={job}
+          quoteLabel={
+            layoutPiece.source_inventory_type === "Remnant" ? "Quote this remnant" : "Open in Internal Estimate"
+          }
+          onQuote={({ layoutPieces, usedSqft, stoneSqft }) => {
+            try {
+              saveLiveInventoryQuotePrefill(
+                buildLiveInventoryQuotePrefill({
+                  piece: {
+                    inventory_id: layoutPiece.inventory_id,
+                    color_name: layoutPiece.color_name || selectedColor?.color_name || null,
+                    material_name: layoutPiece.material_name || selectedColor?.material_name || null,
+                    source_inventory_type: layoutPiece.source_inventory_type,
+                    thickness_nominal: layoutPiece.thickness_nominal,
+                    length_actual_in: layoutPiece.length_actual_in,
+                    width_actual_in: layoutPiece.width_actual_in,
+                  },
+                  layoutPieces,
+                  usedSqft,
+                  stoneSqft,
+                })
+              );
+              window.open(`${internalEstimateUrl()}/?from=live-inventory`, "_blank", "noopener,noreferrer");
+              setToolNote(
+                layoutPiece.source_inventory_type === "Remnant"
+                  ? "Opened Internal Estimate with this remnant layout. It does not allocate stock."
+                  : "Opened Internal Estimate with this layout. Confirm the price group before saving."
+              );
+            } catch (e) {
+              setToolNote(e instanceof Error ? e.message : String(e));
+            }
+          }}
           onClose={() => setLayoutPiece(null)}
         />
       ) : null}
