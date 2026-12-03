@@ -54,6 +54,9 @@ export function buildLiveInventoryQuotePrefill(input: {
 
 export function saveLiveInventoryQuotePrefill(prefill: LiveInventoryQuotePrefill) {
   if (!prefill.layoutPieces.length) throw new Error("Add at least one layout piece before quoting.");
+  if (String(prefill.piece.source_inventory_type || "").toLowerCase() !== "remnant") {
+    throw new Error("Only remnants can be quoted from Live Inventory.");
+  }
   sessionStorage.setItem(LIVE_INVENTORY_QUOTE_PREFILL_KEY, JSON.stringify(prefill));
 }
 

@@ -1229,37 +1229,35 @@ export default function LiveInventoryApp() {
             .filter(Boolean)
             .join(" · ")}
           job={job}
-          quoteLabel={
-            layoutPiece.source_inventory_type === "Remnant" ? "Quote this remnant" : "Open in Internal Estimate"
+          quoteLabel={layoutPiece.source_inventory_type === "Remnant" ? "Quote this remnant" : null}
+          onQuote={
+            layoutPiece.source_inventory_type === "Remnant"
+              ? ({ layoutPieces, usedSqft, stoneSqft }) => {
+                  try {
+                    saveLiveInventoryQuotePrefill(
+                      buildLiveInventoryQuotePrefill({
+                        piece: {
+                          inventory_id: layoutPiece.inventory_id,
+                          color_name: layoutPiece.color_name || selectedColor?.color_name || null,
+                          material_name: layoutPiece.material_name || selectedColor?.material_name || null,
+                          source_inventory_type: "Remnant",
+                          thickness_nominal: layoutPiece.thickness_nominal,
+                          length_actual_in: layoutPiece.length_actual_in,
+                          width_actual_in: layoutPiece.width_actual_in,
+                        },
+                        layoutPieces,
+                        usedSqft,
+                        stoneSqft,
+                      })
+                    );
+                    window.open(`${internalEstimateUrl()}/?from=live-inventory`, "_blank", "noopener,noreferrer");
+                    setToolNote("Opened Internal Estimate with this remnant layout. It does not allocate stock.");
+                  } catch (e) {
+                    setToolNote(e instanceof Error ? e.message : String(e));
+                  }
+                }
+              : undefined
           }
-          onQuote={({ layoutPieces, usedSqft, stoneSqft }) => {
-            try {
-              saveLiveInventoryQuotePrefill(
-                buildLiveInventoryQuotePrefill({
-                  piece: {
-                    inventory_id: layoutPiece.inventory_id,
-                    color_name: layoutPiece.color_name || selectedColor?.color_name || null,
-                    material_name: layoutPiece.material_name || selectedColor?.material_name || null,
-                    source_inventory_type: layoutPiece.source_inventory_type,
-                    thickness_nominal: layoutPiece.thickness_nominal,
-                    length_actual_in: layoutPiece.length_actual_in,
-                    width_actual_in: layoutPiece.width_actual_in,
-                  },
-                  layoutPieces,
-                  usedSqft,
-                  stoneSqft,
-                })
-              );
-              window.open(`${internalEstimateUrl()}/?from=live-inventory`, "_blank", "noopener,noreferrer");
-              setToolNote(
-                layoutPiece.source_inventory_type === "Remnant"
-                  ? "Opened Internal Estimate with this remnant layout. It does not allocate stock."
-                  : "Opened Internal Estimate with this layout. Confirm the price group before saving."
-              );
-            } catch (e) {
-              setToolNote(e instanceof Error ? e.message : String(e));
-            }
-          }}
           onClose={() => setLayoutPiece(null)}
         />
       ) : null}

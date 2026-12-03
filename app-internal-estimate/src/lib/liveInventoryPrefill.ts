@@ -80,7 +80,10 @@ export function consumeLiveInventoryQuotePrefill(): LiveInventoryQuotePrefill | 
 
 export function applyLiveInventoryQuotePrefill(prefill: LiveInventoryQuotePrefill): LiveInventoryPrefillResult {
   const isRemnant = String(prefill.piece.source_inventory_type || "").toLowerCase() === "remnant";
-  const materialGroup = isRemnant ? "Remnant" : "Group Promo";
+  if (!isRemnant) {
+    throw new Error("Live Inventory quote handoff only accepts remnants.");
+  }
+  const materialGroup = "Remnant";
   const guidedPieces = layoutPiecesToGuidedPieces(prefill.layoutPieces);
 
   const color = String(prefill.piece.color_name || "").trim() || "Unnamed color";
@@ -90,7 +93,7 @@ export function applyLiveInventoryQuotePrefill(prefill: LiveInventoryQuotePrefil
       ? `${prefill.piece.length_actual_in}″ × ${prefill.piece.width_actual_in}″`
       : null;
   const notesLine = [
-    `Live Inventory layout handoff · ${isRemnant ? "Remnant" : "Slab"} ${item}`,
+    `Live Inventory layout handoff · Remnant ${item}`,
     color,
     prefill.piece.material_name || null,
     prefill.piece.thickness_nominal || null,
@@ -109,15 +112,13 @@ export function applyLiveInventoryQuotePrefill(prefill: LiveInventoryQuotePrefil
     notes: notesLine,
   });
 
-  const banner = isRemnant
-    ? `Prefill from Live Inventory remnant ${item}. Material group is Remnant ($/sf). Verify pieces, then Calculate & Save — this did not allocate stock.`
-    : `Prefill from Live Inventory slab ${item}. Default group is Promo — change if needed. Verify pieces before saving — this did not allocate stock.`;
+  const banner = `Prefill from Live Inventory remnant ${item}. Material group is Remnant ($/sf). Verify pieces, then Calculate & Save — this did not allocate stock.`;
 
   return {
     room,
     banner,
     projectName: `${color} · ${item}`,
     notesLine,
-    isRemnant,
+    isRemnant: true,
   };
 }

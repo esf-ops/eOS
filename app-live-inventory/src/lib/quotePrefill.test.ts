@@ -6,6 +6,7 @@ import {
   buildLiveInventoryQuotePrefill,
   LIVE_INVENTORY_QUOTE_PREFILL_KEY,
   internalEstimateUrl,
+  saveLiveInventoryQuotePrefill,
 } from "./quotePrefill.ts";
 
 {
@@ -32,6 +33,23 @@ import {
   assert.equal(LIVE_INVENTORY_QUOTE_PREFILL_KEY, "li.quotePrefill.v1");
   assert.match(internalEstimateUrl(), /^https:\/\//);
   console.log("ok: quote prefill builder");
+}
+
+{
+  const slab = buildLiveInventoryQuotePrefill({
+    piece: {
+      inventory_id: "2",
+      color_name: "Y",
+      material_name: "Q",
+      source_inventory_type: "Slab",
+      thickness_nominal: "3 cm",
+      length_actual_in: 120,
+      width_actual_in: 60,
+    },
+    layoutPieces: [{ label: "A", lengthIn: 100, widthIn: 25.5 }],
+  });
+  assert.throws(() => saveLiveInventoryQuotePrefill(slab), /Only remnants/);
+  console.log("ok: slabs cannot be saved for quote handoff");
 }
 
 console.log("\nquotePrefill: all tests passed");

@@ -692,16 +692,20 @@ export default function InternalEstimateApp() {
     if (!hydrationPending) setInitialBootDone(true);
   }, [initialBootDone, sessionResolved, sessionToken, urlQuoteId, quoteHydrationStatus]);
 
-  // Live Inventory layout handoff: only on a blank new estimate (no ?quoteId=).
+  // Live Inventory layout handoff: remnants only, blank new estimate (no ?quoteId=).
   useEffect(() => {
     if (!sessionResolved || urlQuoteId) return;
     const prefill = consumeLiveInventoryQuotePrefill();
     if (!prefill) return;
-    const applied = applyLiveInventoryQuotePrefill(prefill);
-    setRoomDrafts([applied.room]);
-    setProjectName((prev) => prev.trim() || applied.projectName);
-    setLiveInventoryPrefillBanner(applied.banner);
-    setSaveIntent("create");
+    try {
+      const applied = applyLiveInventoryQuotePrefill(prefill);
+      setRoomDrafts([applied.room]);
+      setProjectName((prev) => prev.trim() || applied.projectName);
+      setLiveInventoryPrefillBanner(applied.banner);
+      setSaveIntent("create");
+    } catch {
+      // Stale/non-remnant drafts are discarded silently.
+    }
   }, [sessionResolved, urlQuoteId]);
 
   const workflowSectionIds = useMemo(() => WORKFLOW_SECTIONS.map((s) => s.id), []);
