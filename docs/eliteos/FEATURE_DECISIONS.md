@@ -5731,6 +5731,8 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 | **Testing** | In-memory suite plus the same suite against a local real Supabase (production schema + this SQL, 2026-12-06): all scenarios pass, including a real member sign-in created on approval. Direct SQL tampering (deleting or editing events, a second payout per job, changing or reopening a sent payout, deleting a payout) is refused by the database. |
 | **Revisit trigger** | Open decisions in `dealer-portal-rewards.md` closed; first pilot account; adding quoting or job schedule. |
 
+---
+
 ### 428. Slab raw-record retention — stop `slab_inventory_raw_records` growing forever
 
 | Field | Detail |
