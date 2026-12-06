@@ -2,7 +2,18 @@
 
 User-facing language: **members** who **sign up** and **submit jobs**, never "partners" (that word means companies like Fox). Internal identifiers (`dealer_partner`, `/partners` route, `dealer_rewards_*`) are unchanged.
 
-**Status (2026-12-04): built locally on branch `dealer-portal-rewards`. Not merged, not deployed, SQL not applied, nobody invited.** Simplified on 2026-12-04 (see "Rules as built").
+**Status (2026-12-06): live in production, program not yet open.** Merged (esf-ops/eOS#225, sign-in hardening esf-ops/eOS#224), deployed, API flag on. Sign-ups say "not open yet" until staff save Settings and set the program **Active**. Payouts can be requested but not sent (Stripe not wired). Terms are draft; legal questions below are open. Simplified on 2026-12-04 (see "Rules as built").
+
+| Live | Where |
+|---|---|
+| Member app | https://rewards.eliteosfab.com (Vercel `eliteos-esf-rewards-member`, Root Directory `app-dealer-portal`) |
+| Staff app | https://rewards-admin.eliteosfab.com (Vercel `eliteos-esf-rewards`, Root Directory `app-rewards-admin`) |
+| Brain | `api.eliteosfab.com`: `DEALER_PORTAL_API_ENABLED=1`, `HEAD_URL_ESF_REWARDS`, `HEAD_URL_ESF_REWARDS_MEMBER`, `DEALER_PORTAL_PUBLIC_ORGANIZATION_ID` (production) |
+| DNS | Cloudflare CNAMEs `rewards` and `rewards-admin` (DNS only) to Vercel |
+| Database | 7 `dealer_rewards_*` tables, applied 2026-12-06 |
+| Sign-in email | Supabase "Magic link or OTP" template shows the code; sent from `no-reply@eliteosfab.com` via Resend (free plan: 100/day, 3,000/month) |
+
+**Deploys:** both apps have `git.deploymentEnabled: false`, so merging does not redeploy them. Deploy from the repo root with the project linked (`vercel link --project <name>`, then `vercel deploy --prod`), because the apps import `shared/eliteos-ui`. The Brain still redeploys on merges to `main`.
 
 ## What it is
 
@@ -14,16 +25,13 @@ User-facing language: **members** who **sign up** and **submit jobs**, never "pa
 | Schema (7 new tables only; applied to production 2026-12-06, empty, verified identical to the tested local copy) | `backend-core/supabase/eliteos_dealer_rewards_v1.sql` |
 | Fictional local demo | `backend-core/src/dealerPortal/dev` |
 
-## Why production is unaffected
+## How it stays separate from the rest of eliteOS
 
 - `app-kiosk` is copied, not shared or edited. Root `package.json` and `vercel-ignore-build.mjs` are untouched (editing either rebuilds every Vercel project).
-- Brain routes register only when `DEALER_PORTAL_API_ENABLED=1`. Unset = no routes. `server.js` gains one import and one call.
-- Both new apps set `git.deploymentEnabled: false` and have no Vercel project.
+- Brain routes register only when `DEALER_PORTAL_API_ENABLED=1` (on since 2026-12-06). Unset = no routes; unsetting it is the off switch.
 - No email or SMS sender anywhere. The only email is the sign-in code Supabase sends when a member asks for one.
 - No QuickBooks, Monday or Moraware reads or writes. Production has no payouts provider wired, so no money can move.
-- Head slugs `esf_rewards` (staff) and `esf_rewards_member` (members) are added to the launcher and System Admin catalog, but with no `HEAD_URL_*` set nothing shows or routes. No CORS origin or role was added.
-
-**Merging is a deploy:** `backend-core` changes on `main` redeploy the Brain. With the flag unset the change is inert, but merge deliberately.
+- Head slugs `esf_rewards` (staff) and `esf_rewards_member` (members). The member app's origin is allowed by CORS through `HEAD_URL_ESF_REWARDS_MEMBER`. No role was added.
 
 ## Rules as built (simplified with Chris, 2026-12-04: "stupid simple")
 
@@ -57,19 +65,29 @@ Commercial-bribery laws can apply (Nebraska and Illinois now in scope too) to pa
 
 ## Go-live checklist (each step separately approved)
 
-1. Decisions above closed; terms approved.
-2. Audit Brain endpoints that only use `requireAuth()` before giving any outsider a login. `requireAuth()` creates an **internal viewer** profile for unknown users, and some takeoff routes (`review-started`, `import-cancelled`, `feedback`, `issue-report`) have no head check in the route list. Members are provisioned as `user_kind = dealer_partner` **before** first sign-in, with Supabase public sign-up disabled.
-3. Apply the SQL; verify tables, constraints, RLS.
-4. Run the Supabase store against a non-production project (only the memory store has been exercised end to end).
-5. Merge; confirm the flag is still unset; smoke existing heads.
-6. Create Vercel projects, env, domains, CORS; turn the flag on.
-7. Pilot with one internal test member, then one company.
+1. Decisions above closed; terms approved. **Open.**
+2. ~~Close the `requireAuth()` gap~~ **Done 2026-12-06** (#425, esf-ops/eOS#224): no automatic profiles, outside users limited to their own routes, takeoff head guards. Supabase public sign-up is off.
+3. ~~Apply the SQL; verify~~ **Done 2026-12-06.**
+4. ~~Run the Supabase store against a real database~~ **Done 2026-12-06** (local Supabase; see "Run locally").
+5. ~~Merge~~ **Done 2026-12-06** (esf-ops/eOS#225).
+6. ~~Vercel projects, env, domains, CORS; flag on~~ **Done 2026-12-06.**
+7. **Next:** in the staff app, save Settings and set the program Active. Pilot with one internal test member, then one company.
 8. Before scale: page the staff overview (loads the org's rewards rows) and add rate limits.
-9. Wire Stripe Connect (separate, approved change).
+9. Wire Stripe Connect (separate, approved change). Until then payouts can be requested but not sent.
 
-## Phone demo (deployed 2026-12-03, updated 2026-12-04)
+## Kiosk tiles on the member app
 
-`https://esf-partner-rewards-demo.vercel.app` (staff side at `/staff/`). Separate Vercel project `esf-partner-rewards-demo`, uploaded from a local folder, **not connected to Git**. Made-up data only, running in each visitor's browser (`dev/browserDemoApi.mjs`): no backend, database, sign-ins or email; anyone with the link can open it; noindex. Rebuild with `app-dealer-portal/build-phone-demo.sh`. **Delete the Vercel project when the demo is no longer needed.**
+Each tile opens a public page set by a `VITE_KIOSK_*_URL` setting on the member project (the same pages the showroom kiosk uses). Without one it shows "Coming soon." All five set 2026-12-06.
+
+| Tile | Setting | Points to |
+|---|---|---|
+| Elite 100 | `VITE_KIOSK_ELITE100_URL` | `slab-inventory.eliteosfab.com/public/elite100` |
+| Products & Programs | `VITE_KIOSK_PRODUCT_CATALOG_URL` | `slab-inventory.eliteosfab.com/public/product-catalog` |
+| Shower Program | `VITE_KIOSK_SHOWER_PROGRAM_URL` | `slab-inventory.eliteosfab.com/public/shower-program` |
+| Visualizer | `VITE_KIOSK_VISUALIZER_URL` | `visualizer.eliteosfab.com` |
+| Live Inventory | `VITE_KIOSK_LIVE_INVENTORY_URL` | `slabcloud.com/inventory/esf/` (SlabCloud's public ESF inventory, same as the showroom kiosk) |
+
+The phone demo (`esf-partner-rewards-demo`) was deleted 2026-12-06.
 
 ## Run locally
 
@@ -97,7 +115,6 @@ npm run dev --prefix app-rewards-admin     # http://127.0.0.1:5292
 
 **Staff (ESF):** any internal eliteOS user granted the **ESF Rewards** head (`esf_rewards`) in System Admin. Admin / super_admin have it automatically; executives do not by default. That head covers approving members and jobs, reconciling, and sending payouts. Members can never hold it (outside users are limited to dealer-safe heads).
 
-**Before members can sign in (go-live):**
-1. Fix the eliteOS `requireAuth` gap (unknown sign-ins become internal viewers) and audit routes that only use `requireAuth`.
-2. ~~Supabase Auth sign-in email shows the code~~ **Done 2026-12-06:** the "Magic link or OTP" template now shows `{{ .Token }}` (subject "Your Elite Stone sign-in code"), sent through Resend. Staff all sign in with passwords, so no staff email changed.
-3. Deploy the two apps and set `HEAD_URL_ESF_REWARDS` and `HEAD_URL_ESF_REWARDS_MEMBER` (launcher + CORS), `DEALER_PORTAL_API_ENABLED=1`, `DEALER_PORTAL_PUBLIC_ORGANIZATION_ID`; apply the SQL.
+**Sign-in setup (done 2026-12-06):** the "Magic link or OTP" email template shows `{{ .Token }}` (subject "Your Elite Stone sign-in code"), sent through Resend. Staff all sign in with passwords, so no staff email changed. Chris was granted the `esf_rewards` head (his role is `sales`).
+
+**What a member experiences:** sign up → ESF approves (this creates the sign-in) → enter email on the site → type the emailed code → stay signed in on that device for 30 days. Membership itself doesn't expire; only the device session does. An email ESF hasn't approved gets no code. There is no "you're approved" email yet: tell approved members to go to rewards.eliteosfab.com and sign in.
