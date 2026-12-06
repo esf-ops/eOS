@@ -57,7 +57,7 @@ export function buildWelcomeEmail(m) {
       <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 10px 30px rgba(20,24,33,0.08);">
         <tr>
           <td align="center" style="padding:30px 32px 24px 32px;background:#ffffff;">
-            <a href="${esc(base)}" style="text-decoration:none;"><img src="${esc(base)}/esf-logo.png" width="210" height="63" alt="Elite Stone Fabrication" style="display:block;border:0;width:210px;height:auto;"></a>
+            <a href="${esc(base)}" style="text-decoration:none;color:${RED};"><img src="${esc(base)}/esf-logo.png" width="210" height="63" alt="ELITE STONE FABRICATION" style="display:block;border:0;width:210px;height:auto;margin:0 auto;font-family:${DISPLAY};font-size:20px;line-height:26px;letter-spacing:2px;color:${RED};font-weight:bold;text-align:center;"></a>
           </td>
         </tr>
         <tr>
@@ -69,7 +69,7 @@ export function buildWelcomeEmail(m) {
         </tr>
         <tr>
           <td style="padding:0;line-height:0;font-size:0;">
-            <img src="${esc(base)}/rooms/classic-kitchen.jpg" width="600" alt="An ESF quartz kitchen" style="display:block;border:0;width:100%;max-width:600px;height:auto;">
+            <img src="${esc(base)}/rooms/classic-kitchen.jpg" width="600" alt="" style="display:block;border:0;width:100%;max-width:600px;height:auto;">
           </td>
         </tr>
         <tr>
