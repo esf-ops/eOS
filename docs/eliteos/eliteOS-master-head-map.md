@@ -185,6 +185,7 @@ Status is **conceptual** unless a separate tracker says otherwise. Use the label
 ### Partner / Customer Portals
 
 - Partner Portal Head  
+- **Dealer Portal** (**`app-dealer-portal/`**, staff side **`app-rewards-admin/`**) — kiosk clone with member sign-in (email code) and ESF Rewards (submit a job, request payout; staff Queue / Reconcile / Payouts / Members + CSV / Settings); head slugs `esf_rewards` (staff, grant in System Admin) and `esf_rewards_member` (outside members only); **built locally, not deployed, API flag off**; see `dealer-portal-rewards.md`  
 - Dealer Resource Library Head  
 - Builder Portal Head  
 - Customer Portal Head  

@@ -36,7 +36,9 @@ export const EOS_HEAD_SLUGS = Object.freeze([
   "account_directory", // Account Directory — standalone account identity + estimating contacts (not Estimate Studio)
   "sales_ops", // Sales Ops — personalized plans + Monday-backed account operations
   "slab_ai", // slabOS AI Studio — specialized AI tool catalog for fabrication (orchestration head)
-  "jobs_command_center" // Jobs Command Center — QB Customer:Job + Moraware ops in one place (admin-only v1)
+  "jobs_command_center", // Jobs Command Center — QB Customer:Job + Moraware ops in one place (admin-only v1)
+  "esf_rewards_member", // ESF Rewards member portal — outside members only (dealer-safe; their one head)
+  "esf_rewards" // ESF Rewards staff — approve members, credit, manual reconcile, payouts (grant per user)
 ]);
 
 const _headSet = new Set(EOS_HEAD_SLUGS);
@@ -55,7 +57,7 @@ export function isKnownHeadSlug(slug) {
  *   - dealer_admin / dealer_user roles (user_kind "internal") are unaffected — their defaultSlugSet
  *     still grants "quote" since the dealer-safe check applies only to user_kind === "dealer_partner".
  */
-export const DEALER_SAFE_HEAD_SLUGS = Object.freeze(["partner_quote", "dealer_resources"]);
+export const DEALER_SAFE_HEAD_SLUGS = Object.freeze(["partner_quote", "dealer_resources", "esf_rewards_member"]);
 
 /** Subset of `EOS_HEAD_SLUGS` — extend `DEALER_SAFE_HEAD_SLUGS` when new dealer-only heads ship. */
 export const DEALER_SAFE_HEAD_SLUG_SET = new Set(DEALER_SAFE_HEAD_SLUGS.filter((s) => _headSet.has(s)));

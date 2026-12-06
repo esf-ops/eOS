@@ -5717,7 +5717,6 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 
 ---
 
-
 ### 425. Sign-in: no automatic profiles; outside users limited to their own routes
 
 | Field | Detail |
@@ -5730,5 +5729,39 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 | **Security** | Fail-closed: unknown path or no profile = refused. New outside-user routes must be added to `OUTSIDE_USER_ROUTES` deliberately and enforce their own scope. |
 | **Impacted files/docs** | `backend-core/src/auth/authMiddleware.js`, `backend-core/src/auth/authLoadedProfile.test.mjs`, `backend-core/src/takeoff/takeoffWorkspaceRoutes.js`. |
 | **Revisit trigger** | A new outside-user surface that uses `requireAuth()`; self-service staff sign-up. |
+
+---
+
+### 426. Dealer Portal + ESF Rewards (built, not live)
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-01 |
+| **Decision** | Clone the kiosk into `app-dealer-portal` with individual designer sign-in and a Rewards program; staff side in `app-rewards-admin`. Simplified 2026-12-04 with Eric: the kiosk is the landing page with a Partner login; designers, builders and contractors register a project first and submit it any time (ESF reviews only submissions). ESF approves credit, then, once the invoice is paid in full, reconciles the final invoiced amount (change orders included); 2% of it goes to the individual through Stripe within a 48-hour target. ESF never holds bank or tax details. Updated 2026-12-04 (later): user-facing name is **ESF Rewards** and people are **members** (not "partners", which means companies like Fox); 2% is of the final invoice total **including sales tax**; locations ESF Dyersville, Lisbon, Iowa City; reconciled rewards become **ready** and the member taps **Request payout**, which starts the 48-hour clock; staff get a Members CRM list and the showroom look. Same day (later): every job has a required **job name**; ESF **reconciles by hand** (QuickBooks optional, never blocks); members sign in with **email + an emailed one-time code** (8 digits on production, no password), created when staff approve them, 30-day sessions, suspend disables the login; staff access is the new **`esf_rewards` head**, grantable to any internal user in System Admin (admins automatically). New dealer-safe head `esf_rewards_member` is the one head a member login holds. **Simplified 2026-12-04 (Chris, "stupid simple"):** sign-up asks name, email, company, role, phone and accepting the terms; ESF approves and picks the company (names matched ignoring case/punctuation). A job is one form: job name, customer, ESF location, sale or referral, quote/invoice # (optional, add later). Staff app is Queue / Reconcile / Payouts / Members (CSV download) / Settings. Member stages Submitted → Approved → Reward ready → Paid. 2% fixed. Removed: company consent, customer-disclosure checkbox, 180-day expiry, needs-info, amounts/sizes/install dates/customer contact on submit, QuickBooks evidence, 1099 tab, held messages, the Moraware job-status page. Schema is now 7 tables (`dealer_rewards_jobs` replaces registrations; notifications dropped). |
+| **Why** | Eric's rewards idea is step one of a dealer portal. Rules are separate from the kiosk so the public showroom cannot be affected. |
+| **Authority** | New `dealer_rewards_*` tables = program state; a company is a name members are grouped under (not linked to Account Directory yet). Staff's paid-in-full confirmation is the authority for reconciling. Finance pays through Stripe Connect (not wired in production). |
+| **Security** | Flag-gated (`DEALER_PORTAL_API_ENABLED=1`). Designer routes verify the token and require `user_kind = dealer_partner` without bootstrapping a profile; staff routes require the `esf_rewards` head (admins automatically). Org and designer isolation enforced server-side. No SSN/EIN stored. Portal session is separate from the shared staff cookie. |
+| **Not included** | Email/SMS (besides Supabase's sign-in code), money movement (no Stripe provider wired), external reads or writes, quoting (shown as coming soon), job status from Moraware (removed). Head slugs `esf_rewards` and `esf_rewards_member` added (launcher, System Admin catalog, HEAD_URL env keys). SQL applied to production 2026-12-06 (7 empty tables, verified against the tested local copy); the API flag is off and the two heads are not deployed. Before the flag goes on, #425 (sign-in: no automatic profiles, outside users kept to their routes) must be merged. |
+| **Impacted files/docs** | `app-dealer-portal/*`, `app-rewards-admin/*`, `backend-core/src/dealerPortal/*`, `backend-core/supabase/eliteos_dealer_rewards_v1.sql`, `backend-core/src/server.js` (gated mount), `docs/eliteos/dealer-portal-rewards.md`, head map. |
+| **Testing** | In-memory suite plus the same suite against a local real Supabase (production schema + this SQL, 2026-12-06): all scenarios pass, including a real member sign-in created on approval. Direct SQL tampering (deleting or editing events, a second payout per job, changing or reopening a sent payout, deleting a payout) is refused by the database. |
+| **Revisit trigger** | Open decisions in `dealer-portal-rewards.md` closed; first pilot account; adding quoting or job schedule. |
+
+---
+
+### 428. Slab raw-record retention — stop `slab_inventory_raw_records` growing forever
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Why** | Supabase showed "Exceeding usage limits": Pro includes 8 GB disk; the eOS backend disk was 27 GB, database 17.3 GB, of which `slab_inventory_raw_records` was ~13 GB / 6.7M rows. Every hourly SlabCloud sync (4,397 runs since 2026-06-04, ~1.5k slabs each) and every Slabsmith ingest appended a full raw JSON copy of every slab; nothing deleted them. |
+| **Who reads raw rows** | Nobody needs history. The only reader is the Slabsmith preflight probe (is the table readable). "Replay / field-mapping audit / debugging" (decision for the original cache) only ever needs recent runs and failed runs. |
+| **Decision** | Bounded retention replaces "never deletes" **for raw records only**. Keep raw rows for runs started in the last `SLAB_RAW_RETENTION_DAYS` (default **7**), always keep the **newest completed run** per org + source, and keep every **non-completed** run (failed/running) for debugging. Delete raw rows for older completed runs; keep the `slabcloud_sync_runs` row and stamp it `raw_records_pruned_at` / `raw_records_pruned_count`. Inventory tables (`slab_inventory`, materials, images) are untouched — still never deleted. |
+| **Where** | `backend-core/src/slabcloud/rawRecordRetention.js`. Called best-effort after a **completed write** run by the SlabCloud hourly route (`slabCloudHourlySyncApi.js`) and the Slabsmith ingest (`slabsmithIngestApi.js`); never fails the sync; result reported as `raw_retention` in the JSON response. Persistence modules themselves still never delete. |
+| **Gates** | Opt-in: `SLAB_RAW_RETENTION_PRUNE_ENABLED=1`. At most `SLAB_RAW_RETENTION_MAX_RUNS_PER_PASS` (default 3 ≈ 4.5k rows) runs per sync, so the cron stays inside its timeout and Micro compute isn't hammered. Every delete is scoped by `organization_id` + `sync_run_id` (indexed). Retention days clamp to ≥ 1. |
+| **Schema** | `backend-core/supabase/eliteos_slab_raw_records_retention.sql` — additive only: two nullable columns on `slabcloud_sync_runs` + a partial index; must be applied before enabling the env flag (without it the prune query errors and nothing is deleted). |
+| **Backlog** | One-time, batched, dry-run by default: `npm run eos:slab:raw-retention-backlog` (report) / `-- --confirm` (delete, 5 runs per batch, 2 s pause). Same rules as the hourly prune. Then `VACUUM (ANALYZE)`. Mass delete needs Chris's explicit approval. |
+| **Space** | 7-day window ≈ 168 hourly runs ≈ 250k rows ≈ 0.5 GB steady state, vs ~13 GB today. DELETE + VACUUM makes space reusable but does not shrink the database-size metric; that needs `VACUUM FULL` (exclusive lock) or `pg_repack`. The provisioned disk itself only right-sizes on a Postgres upgrade / restore. |
+| **Rejected** | Write-only-when-changed dedupe (needs a per-slab hash column, a read before every write, and a deploy-order dependency; revisit if 7 days of hourly copies is still too big). Deleting old `slabcloud_sync_runs` rows (small; referenced by `last_seen_sync_run_id`). |
+| **Revisit trigger** | A real replay/audit need for > 7 days of raw history (raise `SLAB_RAW_RETENTION_DAYS` or archive to Storage), or more tenants syncing hourly (per-org cap stays, total work scales with orgs). |
 
 ---

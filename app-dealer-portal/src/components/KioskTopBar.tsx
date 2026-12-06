@@ -1,0 +1,62 @@
+import type { ReactNode } from "react";
+
+interface KioskTopBarProps {
+  children?: ReactNode;
+  /** Section title shown to the right of the brand. Omit on home. */
+  sectionTitle?: string;
+  // onHome intentionally removed — Home navigation is now in the bottom-left
+  // footer pill button (KioskFooter) rather than the top bar.
+}
+
+/**
+ * ESF logo image — sourced from /public/esf-logo.png (500×150 RGBA PNG).
+ * Copied from app-quote/src/lib/customerEstimate/assets/esf-horizontal-logo.png.
+ * Falls back gracefully to the text brand if the image fails to load.
+ */
+function EsfLogo({ large }: { large?: boolean }) {
+  return (
+    <div className={`kiosk-esf-logo${large ? " kiosk-esf-logo--large" : ""}`}>
+      <img
+        src="/esf-logo.png"
+        alt="Elite Stone Fabrication"
+        draggable={false}
+        onError={(e) => {
+          // If the PNG fails, show the text fallback by hiding the img.
+          (e.currentTarget as HTMLImageElement).style.display = "none";
+          const fallback = e.currentTarget.nextElementSibling;
+          if (fallback) (fallback as HTMLElement).style.display = "flex";
+        }}
+      />
+      {/* Text fallback — hidden when PNG loads, shown on error. */}
+      <span className="kiosk-esf-logo-fallback" style={{ display: "none" }}>
+        <span className="kiosk-brand-mark" aria-hidden>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M4 9.5 12 5l8 4.5-8 4.5-8-4.5Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+            <path d="M4 14.5 12 19l8-4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+        <span className="kiosk-brand-name">Elite Stone Fabrication</span>
+      </span>
+    </div>
+  );
+}
+
+export function KioskTopBar({ sectionTitle, children }: KioskTopBarProps) {
+  const isHome = !sectionTitle;
+
+  return (
+    <header className="kiosk-topbar">
+      <div className="kiosk-brand">
+        <EsfLogo large={isHome} />
+      </div>
+
+      {sectionTitle ? (
+        <div className="kiosk-topbar-section" aria-live="polite">
+          <span className="kiosk-topbar-divider" aria-hidden />
+          <span className="kiosk-topbar-section-title">{sectionTitle}</span>
+        </div>
+      ) : null}
+      {children}
+    </header>
+  );
+}

@@ -94,6 +94,7 @@ const HEAD_URL_DEFAULTS: Record<string, string> = {
   account_directory: "http://localhost:5190",
   jobs_command_center: "http://localhost:5195",
   live_inventory: "http://localhost:5200",
+  esf_rewards: "http://localhost:5292",
   public_quote: "http://localhost:5179",
   app_home: "http://localhost:5177"
 };
@@ -114,6 +115,7 @@ const HEAD_ENV_KEYS: Record<string, string> = {
   account_directory: "VITE_HEAD_URL_ACCOUNT_DIRECTORY",
   jobs_command_center: "VITE_HEAD_URL_JOBS_COMMAND_CENTER",
   live_inventory: "VITE_HEAD_URL_LIVE_INVENTORY",
+  esf_rewards: "VITE_HEAD_URL_ESF_REWARDS",
   public_quote: "VITE_HEAD_URL_PUBLIC_QUOTE",
   org_directory: "VITE_HEAD_URL_ORG_DIRECTORY",
   app_home: "VITE_HEAD_URL_APP_HOME"
