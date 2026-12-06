@@ -759,7 +759,7 @@ export function attachTakeoffWorkspaceRoutes(app, { requireAuth, getSupabase, he
 
   // ── POST /api/takeoff-jobs/:id/review-started ─────────────────────────────
   // Auth + org job ownership only — reachable from AI Takeoff and IE beta flows.
-  app.post("/api/takeoff-jobs/:id/review-started", requireAuth(), async (req, res) => {
+  app.post("/api/takeoff-jobs/:id/review-started", requireAuth(), guardHead, async (req, res) => {
     try {
       const supabase = getSupabase();
       const user = req.user;
@@ -785,7 +785,7 @@ export function attachTakeoffWorkspaceRoutes(app, { requireAuth, getSupabase, he
   });
 
   // ── POST /api/takeoff-jobs/:id/import-cancelled ───────────────────────────
-  app.post("/api/takeoff-jobs/:id/import-cancelled", requireAuth(), jsonParser, async (req, res) => {
+  app.post("/api/takeoff-jobs/:id/import-cancelled", requireAuth(), guardHead, jsonParser, async (req, res) => {
     try {
       const supabase = getSupabase();
       const user = req.user;
@@ -813,7 +813,7 @@ export function attachTakeoffWorkspaceRoutes(app, { requireAuth, getSupabase, he
   });
 
   // ── POST /api/takeoff-jobs/:id/feedback ───────────────────────────────────
-  app.post("/api/takeoff-jobs/:id/feedback", requireAuth(), jsonParser, async (req, res) => {
+  app.post("/api/takeoff-jobs/:id/feedback", requireAuth(), guardHead, jsonParser, async (req, res) => {
     try {
       const supabase = getSupabase();
       const user = req.user;
@@ -846,7 +846,7 @@ export function attachTakeoffWorkspaceRoutes(app, { requireAuth, getSupabase, he
   });
 
   // ── POST /api/takeoff-jobs/:id/issue-report ───────────────────────────────
-  app.post("/api/takeoff-jobs/:id/issue-report", requireAuth(), jsonParser, async (req, res) => {
+  app.post("/api/takeoff-jobs/:id/issue-report", requireAuth(), guardHead, jsonParser, async (req, res) => {
     try {
       const supabase = getSupabase();
       const user = req.user;

@@ -5717,3 +5717,18 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 
 ---
 
+
+### 425. Sign-in: no automatic profiles; outside users limited to their own routes
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Decision** | `requireAuth()` no longer creates a `user_profiles` row for a signed-in Supabase user who has none; it returns 403 `account_not_set_up` ("Ask an admin to invite you"). Outside users (`user_kind = dealer_partner`: partner-quote users, ESF Rewards members) pass `requireAuth()` only on `/api/me`, `/api/me/heads`, `/api/me/preferences`, `/api/auth/log-login`, `/api/auth/log-event` and `/api/partner-quote/*` (`OUTSIDE_USER_ROUTES` in `authMiddleware.js`); every other route returns 403 `outside_user_internal_route`, even if it forgot its own head or role check. `optionalAuth()` treats unknown, inactive and off-route outside users as anonymous. Four takeoff routes that had no head check (`review-started`, `import-cancelled`, `feedback`, `issue-report`) now use the AI Takeoff head guard like the rest of takeoff. |
+| **Why** | Supabase public sign-up was on, so anyone could create an auth user; the Brain then bootstrapped them as an internal `viewer`, which passed every route that only used `requireAuth()`. Public sign-up was turned off in Supabase on 2026-12-06; this is the code-side layer so the server stays safe if that setting changes. Needed before outside members (ESF Rewards) get logins. |
+| **Authority** | `user_profiles` stays the source of truth. Staff profiles are created by System Admin invites before first sign-in; ESF Rewards members by staff approval. |
+| **Impact** | Any auth user created outside System Admin (for example by hand in the Supabase dashboard) must be added in System Admin before they can use eliteOS. No change for existing staff or partner-quote users. |
+| **Security** | Fail-closed: unknown path or no profile = refused. New outside-user routes must be added to `OUTSIDE_USER_ROUTES` deliberately and enforce their own scope. |
+| **Impacted files/docs** | `backend-core/src/auth/authMiddleware.js`, `backend-core/src/auth/authLoadedProfile.test.mjs`, `backend-core/src/takeoff/takeoffWorkspaceRoutes.js`. |
+| **Revisit trigger** | A new outside-user surface that uses `requireAuth()`; self-service staff sign-up. |
+
+---
