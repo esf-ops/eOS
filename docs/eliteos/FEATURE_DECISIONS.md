@@ -5717,3 +5717,21 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 
 ---
 
+
+### 428. Slab raw-record retention — stop `slab_inventory_raw_records` growing forever
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Why** | Supabase showed "Exceeding usage limits": Pro includes 8 GB disk; the eOS backend disk was 27 GB, database 17.3 GB, of which `slab_inventory_raw_records` was ~13 GB / 6.7M rows. Every hourly SlabCloud sync (4,397 runs since 2026-06-04, ~1.5k slabs each) and every Slabsmith ingest appended a full raw JSON copy of every slab; nothing deleted them. |
+| **Who reads raw rows** | Nobody needs history. The only reader is the Slabsmith preflight probe (is the table readable). "Replay / field-mapping audit / debugging" (decision for the original cache) only ever needs recent runs and failed runs. |
+| **Decision** | Bounded retention replaces "never deletes" **for raw records only**. Keep raw rows for runs started in the last `SLAB_RAW_RETENTION_DAYS` (default **7**), always keep the **newest completed run** per org + source, and keep every **non-completed** run (failed/running) for debugging. Delete raw rows for older completed runs; keep the `slabcloud_sync_runs` row and stamp it `raw_records_pruned_at` / `raw_records_pruned_count`. Inventory tables (`slab_inventory`, materials, images) are untouched — still never deleted. |
+| **Where** | `backend-core/src/slabcloud/rawRecordRetention.js`. Called best-effort after a **completed write** run by the SlabCloud hourly route (`slabCloudHourlySyncApi.js`) and the Slabsmith ingest (`slabsmithIngestApi.js`); never fails the sync; result reported as `raw_retention` in the JSON response. Persistence modules themselves still never delete. |
+| **Gates** | Opt-in: `SLAB_RAW_RETENTION_PRUNE_ENABLED=1`. At most `SLAB_RAW_RETENTION_MAX_RUNS_PER_PASS` (default 3 ≈ 4.5k rows) runs per sync, so the cron stays inside its timeout and Micro compute isn't hammered. Every delete is scoped by `organization_id` + `sync_run_id` (indexed). Retention days clamp to ≥ 1. |
+| **Schema** | `backend-core/supabase/eliteos_slab_raw_records_retention.sql` — additive only: two nullable columns on `slabcloud_sync_runs` + a partial index; must be applied before enabling the env flag (without it the prune query errors and nothing is deleted). |
+| **Backlog** | One-time, batched, dry-run by default: `npm run eos:slab:raw-retention-backlog` (report) / `-- --confirm` (delete, 5 runs per batch, 2 s pause). Same rules as the hourly prune. Then `VACUUM (ANALYZE)`. Mass delete needs Chris's explicit approval. |
+| **Space** | 7-day window ≈ 168 hourly runs ≈ 250k rows ≈ 0.5 GB steady state, vs ~13 GB today. DELETE + VACUUM makes space reusable but does not shrink the database-size metric; that needs `VACUUM FULL` (exclusive lock) or `pg_repack`. The provisioned disk itself only right-sizes on a Postgres upgrade / restore. |
+| **Rejected** | Write-only-when-changed dedupe (needs a per-slab hash column, a read before every write, and a deploy-order dependency; revisit if 7 days of hourly copies is still too big). Deleting old `slabcloud_sync_runs` rows (small; referenced by `last_seen_sync_run_id`). |
+| **Revisit trigger** | A real replay/audit need for > 7 days of raw history (raise `SLAB_RAW_RETENTION_DAYS` or archive to Storage), or more tenants syncing hourly (per-org cap stays, total work scales with orgs). |
+
+---
