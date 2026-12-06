@@ -74,8 +74,9 @@ export function programSettings(program) {
  * payouts: Stripe Connect in production (not built yet); a fake one in the demo.
  * logins:  Supabase in production, so approving a member creates their email-code sign-in; the demo has none.
  * notify:  the "You're approved" email (dealerPortalEmails.mjs), only when DEALER_PORTAL_WELCOME_EMAIL_ENABLED=1.
+ * alerts:  staff alert emails for new sign-ups and jobs (dealerPortalEmails.mjs), only when DEALER_PORTAL_STAFF_ALERTS_ENABLED=1.
  */
-export function createDealerPortalService({ store, payouts = null, logins = null, notify = null, now = () => new Date() }) {
+export function createDealerPortalService({ store, payouts = null, logins = null, notify = null, alerts = null, now = () => new Date() }) {
   const today = () => centralDate(now());
 
   async function one(table, where, label) {
@@ -134,6 +135,13 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       status: "new"
     });
     await log(orgId, { kind: "public", userId: null }, "application.received", "application", row.id);
+    if (alerts) await alertLogged(orgId, { kind: "public", userId: null }, "application", row.id, alerts.signUp({ fullName: row.full_name, company: row.company, role: row.role, email: row.email, phone: row.phone }));
+  }
+
+  /** Staff alert emails are best-effort: a failure is logged, never thrown, so the sign-up or job always stands. */
+  async function alertLogged(orgId, actor, entityType, entityId, pending) {
+    const r = await pending;
+    await log(orgId, actor, "staff_alert", entityType, entityId, r?.sent ? { sent: true, message_id: r.messageId ?? null } : { sent: false, error: String(r?.error ?? "").slice(0, 200) });
   }
 
   // ── Member side ───────────────────────────────────────────────────────────
@@ -271,6 +279,10 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       submitted_at: now().toISOString()
     });
     await log(row.organization_id, ctx.actor, "job.submitted", "job", row.id, { path, location, quote_ref: quote });
+    if (alerts) {
+      const duplicate = (await findMatches(row.organization_id, row)).length > 0;
+      await alertLogged(row.organization_id, ctx.actor, "job", row.id, alerts.jobSubmitted({ memberName: ctx.member.full_name, company: ctx.account?.display_name ?? null, jobName: row.job_name, customerName: row.customer_name, location, path, quoteRef: quote, duplicate }));
+    }
     return row;
   }
 

@@ -5795,3 +5795,17 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 | **Revisit trigger** | Members needing to change their own sign-in email; deleting empty companies. |
 
 ---
+
+### 431. ESF Rewards — staff alert email for every new sign-up and job
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Decision** | Each new sign-up and each new job a member submits sends a short ESF-branded email to a staff alert list: who, company, the details they typed, a "Possible duplicate" note when another member already submitted that customer or quote #, and an Open the Queue button to rewards-admin. Same Resend client and sender as the approval email (`no-reply@eliteosfab.com`). Push notifications were considered; eliteOS has none today, so email first. |
+| **Why** | Chris needs to know when someone signs up or submits a job without checking the dashboard. |
+| **Gates** | Off unless `DEALER_PORTAL_STAFF_ALERTS_ENABLED=1`, `HEAD_URL_ESF_REWARDS` is https, and `DEALER_PORTAL_STAFF_ALERT_EMAILS` lists at least one address (comma separated, max 10). |
+| **Safety** | Best-effort: a failed send never loses the sign-up or job; each attempt logs a `staff_alert` event (sent / message id or short error). Sign-ups are public, so alerts are capped at 30 per hour per server instance to protect the Resend quota. Member text is HTML-escaped and subjects are forced to one line. |
+| **Impacted files/docs** | `backend-core/src/dealerPortal/dealerPortalEmails.mjs`, `dealerPortalService.mjs`, `dealerPortalRoutes.mjs`, `dealerPortal.test.mjs`, `docs/eliteos/dealer-portal-rewards.md`. No schema change. |
+| **Revisit trigger** | A daily digest instead of one email each; phone push notifications; more than Resend's free plan allows. |
+
+---

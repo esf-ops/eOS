@@ -9,7 +9,7 @@ import { attachDealerPortalRoutes, createStaffGuards, createSupabaseDesignerIden
 import { createDealerPortalService } from "./dealerPortalService.mjs";
 import { createClient } from "@supabase/supabase-js";
 import { createMemoryStore, createSupabaseStore, TABLES } from "./dealerPortalStores.mjs";
-import { buildWelcomeEmail, createWelcomeEmailNotifier } from "./dealerPortalEmails.mjs";
+import { buildStaffAlertEmail, buildWelcomeEmail, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients, STAFF_ALERTS_PER_HOUR } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired, ESF_REWARDS_MEMBER_HEAD_SLUG } from "./dealerPortalLogins.mjs";
 import { normalizeInvoiceNumber, parseDollarsToCents, rewardCents, centralDate, looksLikeTaxId } from "./rewardsMath.mjs";
 import { COMPANIES, DESIGNERS, ORG, PROGRAM, STAFF_ID, createDemoPayouts, identityFor } from "./dev/dealerPortalFixtures.mjs";
@@ -118,6 +118,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   assert.equal((server.match(/maybeAttachDealerPortalRoutes|attachDealerPortalRoutes/g) ?? []).length, 2, "server.js only imports + calls the gated mount");
   const routes = readFileSync(new URL("./dealerPortalRoutes.mjs", import.meta.url), "utf8");
   assert.match(routes, /\[WELCOME_EMAIL_FLAG\] \?\? ""\)\.trim\(\) === "1"/, "approval email only when its flag is exactly 1");
+  assert.match(routes, /\[STAFF_ALERTS_FLAG\] \?\? ""\)\.trim\(\) === "1" && \/\^https:/, "staff alerts only when their flag is exactly 1");
   ok("only the gated approval email can send; the migration only creates its own 7 tables");
 }
 
@@ -515,6 +516,61 @@ if (testDb) {
   const [edit] = await w.store.list("events", { action: "member.edited" });
   assert.deepEqual(edit.detail.changes.full_name, [m.full_name, "Ana Fixed"], "before/after logged");
   ok("staff edits: rename or merge companies, fix member details and company, fix sign-ups before approval, fix job details; all logged");
+}
+
+// ── staff alert emails: every new sign-up and job
+{
+  assert.deepEqual(parseAlertRecipients(" Chris@Example.test, ops@example.test;bad, chris@example.test "), ["chris@example.test", "ops@example.test"]);
+  assert.deepEqual(parseAlertRecipients(""), []);
+  const e = buildStaffAlertEmail({ kind: "signup", adminUrl: "https://admin.example.test/", headline: "<b>Jo</b> · Hart\r\nBcc: x@evil.test", rows: [["Name", "<b>Jo</b>"], ["Phone", null]] });
+  assert.ok(!/[\r\n]/.test(e.subject), "subject is one line");
+  assert.ok(e.html.includes("&lt;b&gt;Jo&lt;/b&gt;") && !e.html.includes("<b>Jo</b>"), "escaped");
+  assert.ok(e.html.includes('href="https://admin.example.test"') && !e.html.includes(">Phone<"), "links to the staff app; empty rows dropped");
+
+  const sent = [];
+  const send = async (p) => (sent.push(p), { ok: true, messageId: `m${sent.length}` });
+  let clock = 0;
+  const alerts = createStaffAlertNotifier({ adminUrl: "https://admin.example.test", to: ["chris@example.test"], send, now: () => clock });
+  const store = await newStore();
+  const s = createDealerPortalService({ store, alerts, payouts: createDemoPayouts(), now: () => new Date("2026-11-20T18:00:00Z") });
+  await s.saveSettings(staff, PROGRAM);
+  await rejects(s.apply(ORG, { full_name: "Early", company: "X", email: "e@x.test", role: "Designer", accept_terms: true, terms_version: PROGRAM.terms_version }), "program_closed");
+  await s.setProgramStatus(staff, { status: "active" });
+  assert.equal(sent.length, 0, "nothing for a refused sign-up");
+  await s.apply(ORG, { full_name: "Jo Signup", company: "Hart Design", email: "jo@example.test", role: "Designer", phone: "319-555-0100", accept_terms: true, terms_version: PROGRAM.terms_version, website: "bot" });
+  assert.equal(sent.length, 0, "nothing for a bot");
+  await s.apply(ORG, { full_name: "Jo Signup", company: "Hart Design", email: "jo@example.test", role: "Designer", phone: "319-555-0100", accept_terms: true, terms_version: PROGRAM.terms_version });
+  assert.deepEqual([sent.length, sent[0].to, sent[0].provider], [1, ["chris@example.test"], "resend"]);
+  assert.match(sent[0].subject, /new sign-up · Jo Signup · Hart Design/);
+  assert.ok(sent[0].text.includes("Email: jo@example.test"));
+
+  const w = { store, s, t: { now: new Date("2026-11-20T18:00:00Z") } };
+  const dana = await enroll(w, "dana");
+  const casey = await enroll(w, "casey", COMPANIES[1]);
+  await s.submitJob(await dana(), jobBody({ job_name: "Hart kitchen", customer_name: "The Harts", quote_ref: "Q-5001" }));
+  const job = sent.at(-1);
+  assert.match(job.subject, /new job · Hart kitchen · Dana Demo/);
+  assert.ok(job.text.includes("Customer: The Harts") && job.text.includes(`Company: ${COMPANIES[0]}`) && !job.text.includes("duplicate"));
+  await s.submitJob(await casey(), jobBody({ customer_name: "the harts" }));
+  assert.ok(sent.at(-1).text.includes("Possible duplicate"), "duplicate flagged in the alert");
+
+  // a failing send never loses the sign-up; it's logged
+  const broken = createDealerPortalService({ store, alerts: createStaffAlertNotifier({ adminUrl: "https://a.test", to: ["c@a.test"], send: async () => { throw new Error("resend down"); } }), now: () => new Date("2026-11-20T18:00:00Z") });
+  await broken.apply(ORG, { full_name: "Still Saved", company: "Y", email: "y@example.test", role: "Other", accept_terms: true, terms_version: PROGRAM.terms_version });
+  assert.equal((await store.list("applications", { email: "y@example.test" })).length, 1);
+  const logged = await store.list("events", { action: "staff_alert" });
+  assert.ok(logged.some((x) => x.detail.sent === false && x.detail.error === "resend down") && logged.some((x) => x.detail.sent === true));
+
+  // flood guard: at most STAFF_ALERTS_PER_HOUR per hour
+  const capped = [];
+  let t2 = 0;
+  const flood = createStaffAlertNotifier({ adminUrl: "https://a.test", to: ["c@a.test"], send: async (p) => (capped.push(p), { ok: true }), now: () => t2 });
+  for (let i = 0; i < STAFF_ALERTS_PER_HOUR + 5; i++) await flood.signUp({ fullName: `P${i}`, company: "Z", email: `p${i}@a.test` });
+  assert.equal(capped.length, STAFF_ALERTS_PER_HOUR);
+  t2 = 3600_001;
+  await flood.signUp({ fullName: "Later", company: "Z", email: "later@a.test" });
+  assert.equal(capped.length, STAFF_ALERTS_PER_HOUR + 1, "resumes after the hour");
+  ok("staff alerts: one email per new sign-up and job (duplicates flagged), escaped, capped per hour, failures logged and never lose data");
 }
 
 // ── "You're approved" email
