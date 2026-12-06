@@ -29,7 +29,10 @@
  *   - Always uses SLABCLOUD_INVENTORY_SCOPE=typed (Slab + Remnant lanes).
  *   - Write-gated: writes only when SLABCLOUD_CACHE_WRITE_ENABLED=1 on the backend.
  *   - Never writes back to SlabCloud/Slabsmith (read-only SlabCloud access).
- *   - Never deletes rows or marks inventory inactive.
+ *   - Never deletes inventory rows or marks inventory inactive. The only delete is
+ *     the opt-in raw-record retention prune (rawRecordRetention.js): old
+ *     slab_inventory_raw_records for completed runs, when
+ *     SLAB_RAW_RETENTION_PRUNE_ENABLED=1.
  *   - Never uses count_for_color as inventory authority.
  *   - Anti-overlap guard: skips if a non-stale running sync exists for this org/source.
  *     Stale threshold is OVERLAP_STALE_THRESHOLD_MS (default 60 min) — old stuck runs
@@ -54,10 +57,17 @@
  *   SLABCLOUD_PUBLIC_SLUG            default esf
  *   SLABCLOUD_CONCURRENCY            default 2
  *   SLABCLOUD_HOURLY_FETCH_DETAILS   "1" to enable per-color detail fetches (slower)
+ *   SLAB_RAW_RETENTION_PRUNE_ENABLED "1" to prune old raw records after a completed write run
+ *   SLAB_RAW_RETENTION_DAYS          raw-record retention window, default 7
+ *   SLAB_RAW_RETENTION_MAX_RUNS_PER_PASS  runs pruned per sync, default 3
  */
 
 import { buildClientConfig } from "./slabCloudClient.js";
 import { runSlabCloudInventorySync } from "./slabCloudSync.js";
+import {
+  maybePruneRawRecordsAfterSync,
+  summarizeRawRetention,
+} from "./rawRecordRetention.js";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -217,7 +227,13 @@ export function buildHourlySyncConfig() {
  * Build the hourly sync response payload from the runSlabCloudInventorySync result.
  * Safe to call in both write and dry-run mode.
  */
-export function buildHourlySyncResponse({ result, organizationId, startedAt, finishedAt }) {
+export function buildHourlySyncResponse({
+  result,
+  organizationId,
+  startedAt,
+  finishedAt,
+  rawRetention = null,
+}) {
   const p = result?.persistence ?? {};
   const tb = result?.typeBreakdown ?? {};
   const writeEnabled = p.writeEnabled ?? false;
@@ -238,6 +254,7 @@ export function buildHourlySyncResponse({ result, organizationId, startedAt, fin
     materials_upserted: written?.slabMaterials ?? wouldWrite?.slabMaterials ?? 0,
     images_upserted: written?.slabImages ?? wouldWrite?.slabImages ?? 0,
     warnings: result?.warnings ?? [],
+    raw_retention: summarizeRawRetention(rawRetention),
     started_at: startedAt,
     finished_at: finishedAt,
   };
@@ -349,9 +366,20 @@ export function attachSlabCloudHourlySyncRoutes(app, { getSupabase }) {
       });
     }
 
+    // 7. Bounded raw-record retention (opt-in: SLAB_RAW_RETENTION_PRUNE_ENABLED=1).
+    //    Only after a completed WRITE run; best-effort, never fails the sync.
+    const rawRetention = await maybePruneRawRecordsAfterSync({
+      db,
+      organizationId,
+      externalSource: EXTERNAL_SOURCE_SLABCLOUD,
+      writeSucceeded:
+        result?.persistence?.mode === "write" &&
+        result?.persistence?.status === "completed",
+    });
+
     const finishedAt = new Date().toISOString();
     return res.json(
-      buildHourlySyncResponse({ result, organizationId, startedAt, finishedAt })
+      buildHourlySyncResponse({ result, organizationId, startedAt, finishedAt, rawRetention })
     );
   }
 

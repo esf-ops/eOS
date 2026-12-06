@@ -446,6 +446,25 @@ describe("buildHourlySyncResponse", () => {
       finishedAt: now,
     });
     assert.equal(payload.inventory_scope, "typed");
+    assert.deepEqual(payload.raw_retention, { enabled: false });
+  });
+
+  it("reports raw-record retention results when a prune ran", () => {
+    const payload = buildHourlySyncResponse({
+      result: { normalizedCount: 0, typeBreakdown: {}, warnings: [], persistence: {} },
+      organizationId: ORG_ID,
+      startedAt: now,
+      finishedAt: now,
+      rawRetention: { ok: true, cutoff: "2026-11-29T00:00:00.000Z", runsPruned: 3, rowsDeleted: 4500, error: null },
+    });
+    assert.deepEqual(payload.raw_retention, {
+      enabled: true,
+      ok: true,
+      cutoff: "2026-11-29T00:00:00.000Z",
+      runs_pruned: 3,
+      rows_deleted: 4500,
+      error: null,
+    });
   });
 });
 

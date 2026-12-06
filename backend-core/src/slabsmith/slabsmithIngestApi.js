@@ -16,7 +16,14 @@
 
 import express from "express";
 
-import { normalizeSlabsmithInventory } from "./normalizeSlabsmithInventory.js";
+import {
+  normalizeSlabsmithInventory,
+  SLABSMITH_EXTERNAL_SOURCE,
+} from "./normalizeSlabsmithInventory.js";
+import {
+  maybePruneRawRecordsAfterSync,
+  summarizeRawRetention,
+} from "../slabcloud/rawRecordRetention.js";
 import {
   persistSlabsmithInventory,
 } from "./slabsmithPersistence.js";
@@ -228,6 +235,7 @@ export async function ingestSlabsmithInventoryXml({
   triggeredBy = DEFAULT_TRIGGERED_BY,
   persistFn = persistSlabsmithInventory,
   normalizeFn = normalizeSlabsmithInventory,
+  pruneFn = maybePruneRawRecordsAfterSync,
 }) {
   if (!xml || !String(xml).trim()) {
     throw new Error("XML body is empty");
@@ -252,7 +260,19 @@ export async function ingestSlabsmithInventoryXml({
     runMeta: { triggeredBy },
   });
 
-  return buildIngestResponse(persistResult, { organizationId, triggeredBy });
+  // Bounded raw-record retention (opt-in via SLAB_RAW_RETENTION_PRUNE_ENABLED=1).
+  // Best-effort: never fails the ingest.
+  const rawRetention = await pruneFn({
+    db,
+    organizationId,
+    externalSource: SLABSMITH_EXTERNAL_SOURCE,
+    writeSucceeded: persistResult?.status === "completed",
+  });
+
+  return {
+    ...buildIngestResponse(persistResult, { organizationId, triggeredBy }),
+    raw_retention: summarizeRawRetention(rawRetention),
+  };
 }
 
 /**

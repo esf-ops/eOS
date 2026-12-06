@@ -75,6 +75,8 @@
     "eos:slabcloud:v2-texture-cache": "node backend-core/src/scripts/slabcloud/cacheSlabCloudV2Textures.js",
     "eos:test:slabcloud-inventory": "node backend-core/src/slabcloud/slabCloudInventoryPoc.test.mjs",
     "eos:test:slabcloud-cache": "node backend-core/src/slabcloud/slabCloudPersistence.test.mjs",
+    "eos:test:slab-raw-retention": "node backend-core/src/slabcloud/rawRecordRetention.test.mjs",
+    "eos:slab:raw-retention-backlog": "node backend-core/src/scripts/slabcloud/pruneSlabRawRecordsBacklog.js",
     "eos:test:slabcloud-images": "node backend-core/src/slabcloud/slabCloudImageVerification.test.mjs",
     "eos:test:slabcloud-manager-scope": "node backend-core/src/slabcloud/slabCloudManagerScopeDiagnostic.test.mjs",
     "eos:test:slabcloud-v2-textures": "node backend-core/src/slabcloud/slabCloudV2TextureDiagnostic.test.mjs",

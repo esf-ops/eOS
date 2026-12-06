@@ -172,6 +172,38 @@ describe("ingestSlabsmithInventoryXml", () => {
     assert.equal(response.rows_seen, 3);
     assert.equal(response.sync_run_id, "run-123");
     assert.equal(response.warnings_count, 1);
+    assert.deepEqual(response.raw_retention, { enabled: false });
+  });
+
+  it("runs raw-record retention for slabsmith only after a completed write", async () => {
+    const pruneCalls = [];
+    const pruneFn = async (p) => {
+      pruneCalls.push(p);
+      return p.writeSucceeded
+        ? { ok: true, cutoff: "2026-11-29T00:00:00.000Z", runsPruned: 2, rowsDeleted: 900, error: null }
+        : null;
+    };
+    const ok = await ingestSlabsmithInventoryXml({
+      xml: FIXTURE_XML,
+      db: {},
+      organizationId: ORG_ID,
+      persistFn: async () => ({ status: "completed", syncRunId: "run-1", warnings: [] }),
+      pruneFn,
+    });
+    assert.equal(pruneCalls[0].externalSource, "slabsmith");
+    assert.equal(pruneCalls[0].organizationId, ORG_ID);
+    assert.equal(pruneCalls[0].writeSucceeded, true);
+    assert.equal(ok.raw_retention.rows_deleted, 900);
+
+    const failed = await ingestSlabsmithInventoryXml({
+      xml: FIXTURE_XML,
+      db: {},
+      organizationId: ORG_ID,
+      persistFn: async () => ({ status: "failed", warnings: [] }),
+      pruneFn,
+    });
+    assert.equal(pruneCalls[1].writeSucceeded, false);
+    assert.deepEqual(failed.raw_retention, { enabled: false });
   });
 });
 
