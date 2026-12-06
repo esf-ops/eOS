@@ -73,8 +73,9 @@ export function programSettings(program) {
  * @param {{ store: any, payouts?: { onboardingLink: Function, send: Function } | null, logins?: { provision: Function, setActive: Function } | null, now?: () => Date }} deps
  * payouts: Stripe Connect in production (not built yet); a fake one in the demo.
  * logins:  Supabase in production, so approving a member creates their email-code sign-in; the demo has none.
+ * notify:  the "You're approved" email (dealerPortalEmails.mjs), only when DEALER_PORTAL_WELCOME_EMAIL_ENABLED=1.
  */
-export function createDealerPortalService({ store, payouts = null, logins = null, now = () => new Date() }) {
+export function createDealerPortalService({ store, payouts = null, logins = null, notify = null, now = () => new Date() }) {
   const today = () => centralDate(now());
 
   async function one(table, where, label) {
@@ -411,7 +412,9 @@ export function createDealerPortalService({ store, payouts = null, logins = null
 
   /**
    * Approve a sign-up (application_id) or add someone directly. Company: an existing rewards_account_id,
-   * or a company name (reused if it already exists). Creates their email-code sign-in; sends nothing.
+   * or a company name (reused if it already exists). Creates their email-code sign-in, then sends the
+   * "You're approved" email when notify is wired. A failed email never undoes the approval.
+   * Returns the member row plus welcome_email: "sent" | "failed" | "off".
    */
   async function addMember(ctx, body) {
     const app = UUID_RE.test(String(body?.application_id ?? "")) ? await one("applications", { id: body.application_id, organization_id: ctx.organizationId }, "Sign-up") : null;
@@ -449,7 +452,14 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     }
     if (app) await cas("applications", { id: app.id, status: "new" }, { status: "approved" });
     await log(ctx.organizationId, ctx.actor, "member.approved", "member", row.id, { application_id: app?.id ?? null, company: account.display_name });
-    return row;
+    let welcome_email = "off";
+    if (notify && loginUserId) {
+      const program = await openProgram(ctx.organizationId);
+      const r = await notify.memberApproved({ fullName, email, company: account.display_name, programName: program?.name ?? null, locations: Array.isArray(program?.locations) ? program.locations : null });
+      welcome_email = r?.sent ? "sent" : "failed";
+      await log(ctx.organizationId, ctx.actor, "member.welcome_email", "member", row.id, r?.sent ? { sent: true, message_id: r.messageId ?? null } : { sent: false, error: String(r?.error ?? "").slice(0, 200) });
+    }
+    return { ...row, welcome_email };
   }
 
   async function declineApplication(ctx, id, body) {

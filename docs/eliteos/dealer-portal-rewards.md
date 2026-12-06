@@ -29,7 +29,7 @@ User-facing language: **members** who **sign up** and **submit jobs**, never "pa
 
 - `app-kiosk` is copied, not shared or edited. Root `package.json` and `vercel-ignore-build.mjs` are untouched (editing either rebuilds every Vercel project).
 - Brain routes register only when `DEALER_PORTAL_API_ENABLED=1` (on since 2026-12-06). Unset = no routes; unsetting it is the off switch.
-- No email or SMS sender anywhere. The only email is the sign-in code Supabase sends when a member asks for one.
+- Email: Supabase sends the sign-in code; the Brain sends only the gated "You're approved" email on approval. No SMS.
 - No QuickBooks, Monday or Moraware reads or writes. Production has no payouts provider wired, so no money can move.
 - Head slugs `esf_rewards` (staff) and `esf_rewards_member` (members). The member app's origin is allowed by CORS through `HEAD_URL_ESF_REWARDS_MEMBER`. No role was added.
 
@@ -117,4 +117,4 @@ npm run dev --prefix app-rewards-admin     # http://127.0.0.1:5292
 
 **Sign-in setup (done 2026-12-06):** the "Magic link or OTP" email template shows `{{ .Token }}` (subject "Your Elite Stone sign-in code"), sent through Resend. Staff all sign in with passwords, so no staff email changed. Chris was granted the `esf_rewards` head (his role is `sales`).
 
-**What a member experiences:** sign up → ESF approves (this creates the sign-in) → enter email on the site → type the emailed code → stay signed in on that device for 30 days. Membership itself doesn't expire; only the device session does. An email ESF hasn't approved gets no code. There is no "you're approved" email yet: tell approved members to go to rewards.eliteosfab.com and sign in.
+**What a member experiences:** sign up → ESF approves (this creates the sign-in) → enter email on the site → type the emailed code → stay signed in on that device for 30 days. Membership itself doesn't expire; only the device session does. An email ESF hasn't approved gets no code. When staff approve or add a member, the Brain sends one ESF-branded **"You're approved"** email (logo, Elite red, how it works, a Sign in button to rewards.eliteosfab.com) from `no-reply@eliteosfab.com` through the existing Resend client (`dealerPortalEmails.mjs`). It's gated by `DEALER_PORTAL_WELCOME_EMAIL_ENABLED=1` and needs `HEAD_URL_ESF_REWARDS_MEMBER`. A failed send never undoes the approval; the result is logged (`member.welcome_email`) and the staff app's confirmation says whether it went out.

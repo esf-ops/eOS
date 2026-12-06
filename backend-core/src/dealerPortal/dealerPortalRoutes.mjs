@@ -14,6 +14,7 @@ import { createShareRateLimiter } from "../liveInventory/liveInventoryShares.js"
 import { isDealerPortalApiEnabled } from "./dealerPortalConfig.mjs";
 import { createDealerPortalService, DealerPortalError } from "./dealerPortalService.mjs";
 import { createSupabaseStore } from "./dealerPortalStores.mjs";
+import { WELCOME_EMAIL_FLAG, createWelcomeEmailNotifier } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired } from "./dealerPortalLogins.mjs";
 
 /** Verified token -> identity. Read-only: never creates or edits a profile. */
@@ -89,8 +90,9 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
 
   const A = "/api/dealer-rewards-admin";
   const staff = (fn) => [...staffGuards, json, wrap(async (req) => {
-    await fn(req.dealerStaff, req);
-    return service.adminOverview(req.dealerStaff);
+    const out = await fn(req.dealerStaff, req);
+    const overview = await service.adminOverview(req.dealerStaff);
+    return out?.welcome_email ? { ...overview, welcome_email: out.welcome_email } : overview;
   })];
   app.get(`${A}/overview`, ...staff(async () => {}));
   app.put(`${A}/settings`, ...staff((c, r) => service.saveSettings(c, r.body)));
@@ -106,9 +108,12 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
 /** @returns {boolean} whether anything was registered */
 export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireAuth, requireHeadAccess, getSupabase }) {
   if (!isDealerPortalApiEnabled(env)) return false;
+  const memberAppUrl = String(env.HEAD_URL_ESF_REWARDS_MEMBER ?? "").trim();
   const service = createDealerPortalService({
     store: createSupabaseStore(getSupabase),
-    logins: createSupabaseMemberLogins(getSupabase)
+    logins: createSupabaseMemberLogins(getSupabase),
+    // "You're approved" email: off unless the flag is on and the member app URL is known (the email links to it).
+    notify: String(env[WELCOME_EMAIL_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(memberAppUrl) ? createWelcomeEmailNotifier({ appUrl: memberAppUrl }) : null
   });
   attachDealerPortalRoutes(app, {
     service,

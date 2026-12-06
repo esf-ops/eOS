@@ -9,6 +9,7 @@ import { attachDealerPortalRoutes, createStaffGuards, createSupabaseDesignerIden
 import { createDealerPortalService } from "./dealerPortalService.mjs";
 import { createClient } from "@supabase/supabase-js";
 import { createMemoryStore, createSupabaseStore, TABLES } from "./dealerPortalStores.mjs";
+import { buildWelcomeEmail, createWelcomeEmailNotifier } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired, ESF_REWARDS_MEMBER_HEAD_SLUG } from "./dealerPortalLogins.mjs";
 import { normalizeInvoiceNumber, parseDollarsToCents, rewardCents, centralDate, looksLikeTaxId } from "./rewardsMath.mjs";
 import { COMPANIES, DESIGNERS, ORG, PROGRAM, STAFF_ID, createDemoPayouts, identityFor } from "./dev/dealerPortalFixtures.mjs";
@@ -101,6 +102,12 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
     const src = readFileSync(new URL(f, dir), "utf8");
     // The one exception: dealerPortalLogins creates a member's sign-in on approval. createUser with
     // email_confirm sends nothing; invites, magic links and codes are never sent from the server.
+    // dealerPortalEmails is the single email the Brain sends (the gated "You're approved" note) through the shared Resend client.
+    if (f === "dealerPortalEmails.mjs") {
+      assert.equal((src.match(/emailClient/g) ?? []).length, 1, "emails module imports the shared client once");
+      assert.doesNotMatch(src, /nodemailer|sendgrid|twilio|\bfetch\(|inviteUserByEmail|createUser|generateLink|signInWithOtp|integrations\//i, f);
+      continue;
+    }
     const allowed = f === "dealerPortalLogins.mjs" ? src.replace(/auth\.admin\.createUser\(/g, "") : src;
     assert.doesNotMatch(allowed, /emailClient|nodemailer|resend|sendgrid|twilio|\bfetch\(|inviteUserByEmail|createUser|generateLink|signInWithOtp|integrations\//i, f);
   }
@@ -109,7 +116,9 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   for (const t of ["programs", "accounts", "applications", "members", "jobs", "payouts", "events"]) assert.match(sql, new RegExp(`create table if not exists public\\.dealer_rewards_${t} `), t);
   const server = readFileSync(new URL("../server.js", import.meta.url), "utf8");
   assert.equal((server.match(/maybeAttachDealerPortalRoutes|attachDealerPortalRoutes/g) ?? []).length, 2, "server.js only imports + calls the gated mount");
-  ok("no email sender anywhere; the migration only creates its own 7 tables");
+  const routes = readFileSync(new URL("./dealerPortalRoutes.mjs", import.meta.url), "utf8");
+  assert.match(routes, /\[WELCOME_EMAIL_FLAG\] \?\? ""\)\.trim\(\) === "1"/, "approval email only when its flag is exactly 1");
+  ok("only the gated approval email can send; the migration only creates its own 7 tables");
 }
 
 // ── sign up -> ESF approves (company tracked) -> first sign-in
@@ -443,5 +452,39 @@ if (testDb) {
   const { data: [still] } = await testDb.from("user_profiles").select("user_kind").eq("id", su.user.id);
   assert.equal(still.user_kind, "internal", "staff login never converted");
   ok("real database: member sign-in, outside-user profile, one head, suspend, staff email refused");
+}
+// ── "You're approved" email
+{
+  const html = buildWelcomeEmail({ fullName: "Dana <b>Demo</b>", email: "dana@example.test", company: "Oak & Ember", programName: "ESF Rewards", appUrl: "https://rewards.example.test/" });
+  assert.equal(html.subject, "You're approved for ESF Rewards");
+  assert.ok(html.html.includes("Welcome, Dana.") && !html.html.includes("<b>Demo") && html.html.includes("Oak &amp; Ember"), "names are escaped");
+  assert.ok(html.html.includes('href="https://rewards.example.test/partners"') && html.html.includes("https://rewards.example.test/esf-logo.png"));
+  assert.ok(html.text.includes("Sign in: https://rewards.example.test/partners") && !/<[a-z]/i.test(html.text), "plain-text part");
+  const sent = [];
+  const fakeSend = async (p) => (sent.push(p), { ok: true, messageId: "m1" });
+  const r = await createWelcomeEmailNotifier({ appUrl: "https://rewards.example.test", send: fakeSend }).memberApproved({ fullName: "Dana Demo", email: "dana@example.test" });
+  assert.deepEqual([r.sent, sent[0].provider, sent[0].to, sent[0].from], [true, "resend", ["dana@example.test"], "Elite Stone Fabrication <no-reply@eliteosfab.com>"]);
+  const boom = await createWelcomeEmailNotifier({ appUrl: "https://x.test", send: async () => { throw new Error("down"); } }).memberApproved({ fullName: "A", email: "a@x.test" });
+  assert.deepEqual(boom, { sent: false, error: "down" }, "never throws");
+
+  for (const outcome of [{ sent: true, messageId: "m2" }, { sent: false, error: "resend down" }]) {
+    const calls = [];
+    const store = await newStore();
+    const notify = { memberApproved: async (m) => (calls.push(m), outcome) };
+    const logins = { provision: async () => "a0000000-0000-4000-8000-0000000000aa", setActive: async () => {} };
+    const s = createDealerPortalService({ store, logins, notify, now: () => new Date("2026-11-20T18:00:00Z") });
+    await s.saveSettings(staff, PROGRAM);
+    await s.setProgramStatus(staff, { status: "active" });
+    const m = await s.addMember(staff, { company: COMPANIES[1], email: "welcome@example.test", full_name: "Wel Come" });
+    assert.deepEqual([m.welcome_email, calls[0].email, calls[0].company, calls[0].programName], [outcome.sent ? "sent" : "failed", "welcome@example.test", COMPANIES[1], PROGRAM.name]);
+    assert.equal((await store.list("members", { id: m.id })).length, 1, "the approval stands either way");
+    const [ev] = await store.list("events", { action: "member.welcome_email" });
+    assert.equal(ev.detail.sent, outcome.sent, "logged");
+  }
+  const quiet = createDealerPortalService({ store: await newStore(), now: () => new Date("2026-11-20T18:00:00Z") });
+  await quiet.saveSettings(staff, PROGRAM);
+  await quiet.setProgramStatus(staff, { status: "active" });
+  assert.equal((await quiet.addMember(staff, { company: COMPANIES[0], email: "q@example.test", full_name: "Q" })).welcome_email, "off", "no notifier = no email");
+  ok("approval email: ESF-branded, escaped, sent once on approval, failure never undoes the approval, logged, off by default");
 }
 console.log("\nall ESF Rewards tests passed");
