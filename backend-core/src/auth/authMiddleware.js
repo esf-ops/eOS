@@ -73,78 +73,45 @@ async function loadUserProfileOrNull(supabase, userId) {
   return data?.[0] ?? null;
 }
 
-function emailPrefix(email) {
-  const s = String(email ?? "").trim();
-  if (!s) return "";
-  const at = s.indexOf("@");
-  return at >= 0 ? s.slice(0, at) : s;
+/**
+ * Sign-ins with no user_profiles row are refused, never auto-created.
+ *
+ * eliteOS accounts are created by System Admin (invite → profile upsert) or, for ESF Rewards members, by
+ * staff approval (profile with user_kind "dealer_partner"). Supabase Auth public sign-up is on for the
+ * project, so an unknown auth user can be anyone; giving them an internal viewer profile used to let them
+ * through every route that only checks requireAuth(). They now get 403 until an admin sets them up.
+ */
+export const NO_PROFILE_CODE = "account_not_set_up";
+
+/**
+ * Outside users (user_kind "dealer_partner": partner-quote users and ESF Rewards members) may only use
+ * these Brain routes through requireAuth(). Everything else is internal and refuses them, so a route
+ * that forgets a head or role check is still closed to outsiders. ESF Rewards member routes
+ * (/api/dealer-portal/*) do not use requireAuth() and verify the member themselves.
+ * Add a route here only when it is built for outside users and enforces its own scope.
+ */
+export const OUTSIDE_USER_ROUTES = Object.freeze({
+  exact: ["/api/me", "/api/me/heads", "/api/me/preferences", "/api/auth/log-login", "/api/auth/log-event"],
+  prefixes: ["/api/partner-quote/"]
+});
+export const OUTSIDE_USER_CODE = "outside_user_internal_route";
+
+function requestPath(req) {
+  const raw = String(req?.originalUrl ?? req?.url ?? "");
+  const path = raw.split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
+  return path;
 }
 
-function deriveFullName(authUser) {
-  const meta = authUser?.user_metadata;
-  const fromMeta =
-    (meta && typeof meta === "object" && (meta.full_name || meta.fullName || meta.name)) || "";
-  const picked = String(fromMeta ?? "").trim();
-  if (picked) return picked;
-  return emailPrefix(authUser?.email) || "";
+/** True when an outside (dealer_partner) user may reach this request's route. Unknown path = no. */
+export function outsideUserMayUse(req) {
+  const path = requestPath(req);
+  if (!path.startsWith("/api/")) return false;
+  if (/(^|\/)\.\.?(\/|$)|%2e|%2f|%5c/i.test(path)) return false; // no dot segments or encoded separators
+  if (OUTSIDE_USER_ROUTES.exact.includes(path)) return true;
+  return OUTSIDE_USER_ROUTES.prefixes.some((p) => path.startsWith(p));
 }
 
-async function insertBootstrapProfile(supabase, authUser) {
-  const row = {
-    id: authUser.id,
-    email: String(authUser.email ?? "").trim() || null,
-    full_name: deriveFullName(authUser) || null,
-    role: "viewer",
-    department: null,
-    is_active: true,
-    // Default to "internal" so assertInternalQuoteOperator never treats a freshly-bootstrapped
-    // account as a partner bypass. Admins assign "dealer_partner" explicitly when onboarding partners.
-    user_kind: "internal",
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
-  };
-
-  const { error } = await supabase.from("user_profiles").insert(row);
-  if (error) throw new Error(error.message);
-
-  // Log bootstrap event (never include token/secrets).
-  const { error: logErr } = await supabase.from("eos_action_log").insert({
-    user_id: authUser.id,
-    user_email: String(authUser.email ?? "").trim() || null,
-    user_role: "viewer",
-    head: "auth",
-    action_type: "bootstrap_user_profile",
-    entity_type: "user_profile",
-    entity_id: String(authUser.id),
-    job_id: null,
-    metadata: { bootstrap: true },
-    ip_address: null,
-    user_agent: null,
-    created_at: new Date().toISOString()
-  });
-  if (logErr) {
-    // Non-fatal: profile bootstrap should still succeed.
-    console.warn("Failed to log bootstrap_user_profile action:", logErr.message);
-  }
-
-  return row;
-}
-
-async function loadOrBootstrapProfile(supabase, authUser) {
-  const existing = await loadUserProfileOrNull(supabase, authUser.id);
-  if (existing) return existing;
-
-  // Always default to viewer; never auto-create admin users.
-  try {
-    await insertBootstrapProfile(supabase, authUser);
-  } catch (e) {
-    // Race-safe: if another request created it, load again.
-    const again = await loadUserProfileOrNull(supabase, authUser.id);
-    if (again) return again;
-    throw e;
-  }
-  return await loadUserProfileOrNull(supabase, authUser.id);
-}
+const isOutsideUser = (profile) => String(profile?.user_kind ?? "").trim() === "dealer_partner";
 
 /** Profile facts read from user_profiles by requireAuth/optionalAuth, keyed by the request they were read for. */
 const authLoadedProfiles = new WeakMap();
@@ -199,13 +166,19 @@ export function requireAuth() {
 
       let profile;
       try {
-        profile = await loadOrBootstrapProfile(supabase, data.user);
+        profile = await loadUserProfileOrNull(supabase, data.user.id);
       } catch {
-        return res.status(500).json({ ok: false, error: "Failed to create user profile" });
+        return res.status(500).json({ ok: false, error: "Failed to load user profile" });
+      }
+      if (!profile) {
+        return res.status(403).json({ ok: false, code: NO_PROFILE_CODE, error: "This sign-in isn't set up for eliteOS. Ask an admin to invite you." });
       }
       attachUser(req, data.user, profile);
 
       if (!req.user.isActive) return res.status(403).json({ ok: false, error: "User inactive" });
+      if (isOutsideUser(profile) && !outsideUserMayUse(req)) {
+        return res.status(403).json({ ok: false, code: OUTSIDE_USER_CODE, error: "Forbidden" });
+      }
       next();
     } catch (e) {
       res.status(500).json({ ok: false, error: String(e?.message || e) });
@@ -223,7 +196,9 @@ export function optionalAuth() {
       const { data, error } = await supabase.auth.getUser(token);
       if (error || !data?.user) return next();
 
-      const profile = await loadOrBootstrapProfile(supabase, data.user);
+      const profile = await loadUserProfileOrNull(supabase, data.user.id);
+      // Unknown sign-ins, inactive users and outside users off their routes are treated as anonymous.
+      if (!profile || profile.is_active === false || (isOutsideUser(profile) && !outsideUserMayUse(req))) return next();
       attachUser(req, data.user, profile);
       next();
     } catch {
