@@ -5765,3 +5765,18 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 | **Revisit trigger** | A real replay/audit need for > 7 days of raw history (raise `SLAB_RAW_RETENTION_DAYS` or archive to Storage), or more tenants syncing hourly (per-org cap stays, total work scales with orgs). |
 
 ---
+
+### 429. ESF Rewards — "You're approved" email on member approval
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Decision** | When staff approve a sign-up or add a member (which creates their sign-in), the Brain sends one ESF-branded email: logo, Elite red header, an ESF kitchen photo, the three steps (sign in with email code, submit jobs, get 2%), and a Sign in button to the member app. Sent from `Elite Stone Fabrication <no-reply@eliteosfab.com>` through the existing Resend client (`email/emailClient.js`); built in `dealerPortal/dealerPortalEmails.mjs` (HTML + plain text, names escaped). |
+| **Why** | Chris asked for it: approved members otherwise had to be told by hand to go sign in. |
+| **Gates** | Off unless `DEALER_PORTAL_WELCOME_EMAIL_ENABLED=1` **and** `HEAD_URL_ESF_REWARDS_MEMBER` is an https URL. Sent only when a sign-in was actually created. Best-effort: a failed send never undoes the approval. |
+| **Observability** | Event `member.welcome_email` with sent / Resend message id or a short error. The staff app's confirmation says whether the email went out. |
+| **Limits** | Shares the Resend account's plan limits (free: 100/day, 3,000/month) with sign-in codes and quote delivery. |
+| **Impacted files/docs** | `backend-core/src/dealerPortal/dealerPortalEmails.mjs` (new), `dealerPortalService.mjs`, `dealerPortalRoutes.mjs`, `dealerPortal.test.mjs`, `app-rewards-admin/src/RewardsAdminApp.tsx`, `docs/eliteos/dealer-portal-rewards.md`. |
+| **Revisit trigger** | More member emails (job approved, reward ready, payout sent); moving off Resend's free plan. |
+
+---

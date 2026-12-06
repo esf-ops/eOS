@@ -4,7 +4,12 @@ import { api, day, DEMO_TOKEN, supabase, usd, type Overview, type Row } from "./
 
 const TABS = ["Queue", "Reconcile", "Payouts", "Members", "Settings"] as const;
 type Tab = (typeof TABS)[number];
-type Act = (path: string, method: string, body?: unknown, ok?: string) => Promise<boolean>;
+type Act = (path: string, method: string, body?: unknown, ok?: string | ((res: any) => string)) => Promise<boolean>;
+/** Confirmation after approving or adding a member, saying whether the "You're approved" email went out. */
+const welcomeMsg = (what: string) => (res: any) =>
+  res?.welcome_email === "sent" ? `${what} We emailed them a "You're approved" note with a sign-in link.`
+  : res?.welcome_email === "failed" ? `${what} The "You're approved" email didn't send; tell them to sign in at the ESF Rewards site.`
+  : `${what} They can sign in with an email code.`;
 type Props = { o: Overview; act: Act };
 
 const LABELS: Record<string, string> = {
@@ -70,7 +75,7 @@ function SignUpCard({ a, o, act }: { a: Row; o: Overview; act: Act }) {
       </header>
       <form className="row" onSubmit={(e) => {
         e.preventDefault();
-        void act("/members", "POST", pick === "new" ? { application_id: a.id, company: a.company } : { application_id: a.id, rewards_account_id: pick }, "Approved. They can sign in with an email code; no email was sent.");
+        void act("/members", "POST", pick === "new" ? { application_id: a.id, company: a.company } : { application_id: a.id, rewards_account_id: pick }, welcomeMsg("Approved."));
       }}>
         <label className="grow">Company<select value={pick} onChange={(e) => setPick(e.target.value)}>
           <option value="new">New company: {a.company}</option>
@@ -315,7 +320,7 @@ function Members({ o, act }: Props) {
         <button type="button" className="btn ghost" onClick={() => setAdding(!adding)}>{adding ? "Cancel" : "+ New member"}</button>
       </div>
       {adding ? (
-        <form className="card row" onSubmit={(e) => { const f = e.currentTarget; void act("/members", "POST", formBody(e), "Member added. They can sign in with an email code; no email was sent.").then((k) => { if (k) { f.reset(); setAdding(false); } }); }}>
+        <form className="card row" onSubmit={(e) => { const f = e.currentTarget; void act("/members", "POST", formBody(e), welcomeMsg("Member added.")).then((k) => { if (k) { f.reset(); setAdding(false); } }); }}>
           <label>Name<input name="full_name" required maxLength={120} /></label>
           <label>Email<input name="email" type="email" required /></label>
           <label>Phone<input name="phone" type="tel" maxLength={30} /></label>
@@ -421,8 +426,9 @@ export function RewardsAdminApp() {
   const act: Act = async (path, method, body, ok) => {
     setMsg(null);
     try {
-      setO(await api(token!, path, method, body));
-      if (ok) setMsg({ kind: "ok", text: ok });
+      const res = await api(token!, path, method, body);
+      setO(res);
+      if (ok) setMsg({ kind: "ok", text: typeof ok === "function" ? ok(res) : ok });
       return true;
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
