@@ -28,6 +28,32 @@ const pct = (bps: number) => `${(bps / 100).toLocaleString("en-US", { maximumFra
 /** Same rule as the server: "Hart Design" and "hart design" are one company. */
 const normName = (v: unknown) => String(v ?? "").toLowerCase().replace(/\(demo\)/g, "").replace(/[^a-z0-9]/g, "");
 
+const ROLES = ["Designer", "Homebuilder", "Contractor", "Other"];
+const RoleSelect = ({ value }: { value?: string | null }) => (
+  <label>Role<select name="role" defaultValue={value ?? ""}><option value="">–</option>{ROLES.map((r) => <option key={r}>{r}</option>)}</select></label>
+);
+const CompanyList = ({ o }: { o: Overview }) => <datalist id="rewards-companies">{o.accounts.map((a: Row) => <option key={a.id} value={a.display_name} />)}</datalist>;
+const EditToggle = ({ on, set, label = "Edit" }: { on: boolean; set: (v: boolean) => void; label?: string }) => (
+  <button type="button" className="btn ghost" onClick={() => set(!on)}>{on ? "Cancel" : label}</button>
+);
+
+/** Fix a job's details (typos in the job name, customer, quote #, or the wrong location). Money and status stay as they are. */
+function JobEdit({ r, o, act, onDone }: { r: Row; o: Overview; act: Act; onDone: () => void }) {
+  const locations: string[] = o.settings.locations.includes(r.location) ? o.settings.locations : [r.location, ...o.settings.locations];
+  return (
+    <form className="row edit" onSubmit={(e) => {
+      const b = formBody(e);
+      void act(`/jobs/${r.id}`, "PATCH", { row_version: r.row_version, job_name: b.job_name, customer_name: b.customer_name, quote_ref: b.quote_ref, location: b.location }, "Job details saved.").then((k) => { if (k) onDone(); });
+    }}>
+      <label className="grow">Job name<input name="job_name" required maxLength={80} defaultValue={r.job_name} /></label>
+      <label className="grow">Customer<input name="customer_name" required maxLength={120} defaultValue={r.customer_name} /></label>
+      <label>Quote #<input name="quote_ref" maxLength={40} defaultValue={r.quote_ref ?? ""} /></label>
+      <label>Location<select name="location" defaultValue={r.location}>{locations.map((l) => <option key={l}>{l}</option>)}</select></label>
+      <button className="btn">Save</button>
+    </form>
+  );
+}
+
 /** Company filter shared by every list. A row's company comes from the row or, failing that, its member. */
 function useCompanyFilter(o: Overview) {
   const [company, setCompany] = useState("");
@@ -67,12 +93,27 @@ function CompanyFilter({ o, value, onChange, count }: { o: Overview; value: stri
 function SignUpCard({ a, o, act }: { a: Row; o: Overview; act: Act }) {
   const match = o.accounts.find((x: Row) => x.name_norm === normName(a.company));
   const [pick, setPick] = useState<string>(match?.id ?? "new");
+  const [editing, setEditing] = useState(false);
   return (
     <article className="card">
       <header className="card-head">
         <div><h3>{a.full_name} · {a.company}</h3><p className="muted">{[a.role, a.email, a.phone].filter(Boolean).join(" · ")} · signed up {day(a.created_at)} · terms {a.terms_version} accepted</p></div>
-        <Pill s="new" />
+        <span className="row"><EditToggle on={editing} set={setEditing} label="Fix details" /><Pill s="new" /></span>
       </header>
+      {editing ? (
+        <form className="row edit" onSubmit={(e) => {
+          const b = formBody(e);
+          void act(`/applications/${a.id}`, "PATCH", { row_version: a.row_version, ...b }, "Sign-up details fixed. Approve when ready.");
+        }}>
+          <label className="grow">Name<input name="full_name" required maxLength={120} defaultValue={a.full_name} /></label>
+          <label className="grow">Email (their sign-in)<input name="email" type="email" required defaultValue={a.email} /></label>
+          <label>Phone<input name="phone" type="tel" maxLength={30} defaultValue={a.phone ?? ""} /></label>
+          <RoleSelect value={a.role} />
+          <label className="grow">Company<input name="company" required maxLength={120} list="rewards-companies" defaultValue={a.company} /></label>
+          <CompanyList o={o} />
+          <button className="btn">Save</button>
+        </form>
+      ) : null}
       <form className="row" onSubmit={(e) => {
         e.preventDefault();
         void act("/members", "POST", pick === "new" ? { application_id: a.id, company: a.company } : { application_id: a.id, rewards_account_id: pick }, welcomeMsg("Approved."));
@@ -88,15 +129,17 @@ function SignUpCard({ a, o, act }: { a: Row; o: Overview; act: Act }) {
   );
 }
 
-function JobCard({ r, act }: { r: Row; act: Act }) {
+function JobCard({ r, o, act }: { r: Row; o: Overview; act: Act }) {
   const [mode, setMode] = useState<"approved" | "declined">("approved");
+  const [editing, setEditing] = useState(false);
   const earlier = (r.matches ?? []).filter((m: any) => m.earlier);
   return (
     <article className="card">
       <header className="card-head">
         <div><h3>{r.job_name}</h3><p className="muted">{r.customer_name} · {r.member_name} ({r.account_name}) · {pathText(r)} · {r.location} · {r.quote_ref ? `quote #${r.quote_ref}` : "no quote # yet"} · {stamp(r.submitted_at)}</p></div>
-        <Pill s="submitted" />
+        <span className="row"><EditToggle on={editing} set={setEditing} label="Fix details" /><Pill s="submitted" /></span>
       </header>
+      {editing ? <JobEdit r={r} o={o} act={act} onDone={() => setEditing(false)} /> : null}
       {r.matches?.length ? (
         <div className="evidence" data-ok="no">
           <strong>Possible duplicate</strong>
@@ -129,10 +172,10 @@ function Queue({ o, act }: Props) {
   return (
     <>
       <h2>New sign-ups ({apps.length})</h2>
-      {apps.length ? apps.map((a: Row) => <SignUpCard key={a.id} a={a} o={o} act={act} />) : <Empty>No one waiting.</Empty>}
+      {apps.length ? apps.map((a: Row) => <SignUpCard key={`${a.id}${a.row_version}`} a={a} o={o} act={act} />) : <Empty>No one waiting.</Empty>}
       <div className="toolbar"><h2 className="grow">New jobs ({jobs.length})</h2><CompanyFilter o={o} value={f.company} onChange={f.setCompany} /></div>
       <p className="note">Approve the member's credit for the job. Nothing is paid until the job is installed, the invoice is paid in full, and you reconcile it. The first member to submit a customer gets credit.</p>
-      {jobs.length ? jobs.map((r: Row) => <JobCard key={`${r.id}${r.row_version}`} r={r} act={act} />) : <Empty>{f.company ? "No new jobs for this company." : "No new jobs."}</Empty>}
+      {jobs.length ? jobs.map((r: Row) => <JobCard key={`${r.id}${r.row_version}`} r={r} o={o} act={act} />) : <Empty>{f.company ? "No new jobs for this company." : "No new jobs."}</Empty>}
     </>
   );
 }
@@ -265,6 +308,9 @@ function MemberDetail({ o, act, m, onBack }: Props & { m: Row; onBack: () => voi
   const s = sumsFor(o, m.id);
   const jobs = o.jobs.filter((r: Row) => r.member_id === m.id);
   const payFor = new Map(o.payouts.filter((p: Row) => p.member_id === m.id).map((p: Row) => [p.job_id, p]));
+  const [editing, setEditing] = useState(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const editJob = jobs.find((r: Row) => r.id === jobId);
   return (
     <>
       <button type="button" className="back" onClick={onBack}>← All members</button>
@@ -280,14 +326,51 @@ function MemberDetail({ o, act, m, onBack }: Props & { m: Row; onBack: () => voi
           <div><dt>Paid all time</dt><dd>{money(s.paid)}</dd></div>
         </dl>
         <p className="muted">Joined {day(m.created_at)} · terms {m.terms_accepted_at ? `accepted ${day(m.terms_accepted_at)}` : "not accepted"}</p>
+        {editing ? (
+          <form className="row edit" onSubmit={(e) => {
+            const b = formBody(e);
+            void act(`/members/${m.id}`, "PATCH", { row_version: m.row_version, ...b }, "Member details saved.").then((k) => { if (k) setEditing(false); });
+          }}>
+            <label className="grow">Name<input name="full_name" required maxLength={120} defaultValue={m.full_name} /></label>
+            <label>Phone<input name="phone" type="tel" maxLength={30} defaultValue={m.phone ?? ""} /></label>
+            <RoleSelect value={m.role} />
+            <label className="grow">Company<input name="company" required maxLength={120} list="rewards-companies" defaultValue={m.account_name ?? ""} /></label>
+            <CompanyList o={o} />
+            <button className="btn">Save</button>
+            <p className="muted small grow">Pick a company from the list to move them (their jobs move too), or type a new name. Their email is their sign-in, so it can't be changed here.</p>
+          </form>
+        ) : null}
         <div className="row">
+          <EditToggle on={editing} set={setEditing} label="Edit details" />
           {m.status === "suspended" ? <button type="button" className="btn ghost" onClick={() => void act(`/members/${m.id}`, "PATCH", { status: "restore", row_version: m.row_version }, "Restored.")}>Restore</button> : m.status !== "closed" ? <button type="button" className="btn ghost" onClick={() => void act(`/members/${m.id}`, "PATCH", { status: "suspended", row_version: m.row_version }, "Suspended.")}>Suspend</button> : null}
         </div>
       </article>
       <h2>Jobs ({jobs.length})</h2>
-      {jobs.length ? <div className="table"><table><thead><tr><th>Submitted</th><th>Job</th><th>Location</th><th>Invoice</th><th className="num">Total</th><th className="num">Reward</th><th>Status</th></tr></thead>
-        <tbody>{jobs.map((r: Row) => { const p = payFor.get(r.id); return <tr key={r.id}><td>{day(r.submitted_at)}</td><td><strong>{r.job_name}</strong><div className="muted small">{r.customer_name} · {pathText(r)}</div></td><td>{r.location}</td><td>{r.invoice_number ?? r.quote_ref ?? "–"}</td><td className="num">{money(Number(r.invoice_total_cents ?? 0))}</td><td className="num">{p ? usd(p.amount_cents) : "–"}</td><td><Pill s={p?.status ?? r.status} /></td></tr>; })}</tbody></table></div> : <Empty>No jobs yet.</Empty>}
+      {editJob ? <article className="card"><header className="card-head"><h3>Fix job details</h3><EditToggle on set={() => setJobId(null)} /></header><JobEdit key={`${editJob.id}${editJob.row_version}`} r={editJob} o={o} act={act} onDone={() => setJobId(null)} /></article> : null}
+      {jobs.length ? <div className="table"><table><thead><tr><th>Submitted</th><th>Job</th><th>Location</th><th>Invoice</th><th className="num">Total</th><th className="num">Reward</th><th>Status</th><th></th></tr></thead>
+        <tbody>{jobs.map((r: Row) => { const p = payFor.get(r.id); return <tr key={r.id}><td>{day(r.submitted_at)}</td><td><strong>{r.job_name}</strong><div className="muted small">{r.customer_name} · {pathText(r)}</div></td><td>{r.location}</td><td>{r.invoice_number ?? r.quote_ref ?? "–"}</td><td className="num">{money(Number(r.invoice_total_cents ?? 0))}</td><td className="num">{p ? usd(p.amount_cents) : "–"}</td><td><Pill s={p?.status ?? r.status} /></td><td><button type="button" className="link" onClick={() => setJobId(r.id)}>Edit</button></td></tr>; })}</tbody></table></div> : <Empty>No jobs yet.</Empty>}
     </>
+  );
+}
+
+/** Fix company names. Fixing a name to one that already exists moves everyone (and their jobs) into that company. */
+function Companies({ o, act }: Props) {
+  const count = (id: string) => o.members.filter((m: Row) => m.rewards_account_id === id).length;
+  return (
+    <article className="card">
+      <header className="card-head"><div><h3>Companies</h3><p className="muted">Fix a misspelled name. If you type a company that already exists, everyone moves into it.</p></div></header>
+      {o.accounts.map((a: Row) => (
+        <form key={`${a.id}${a.row_version}`} className="row edit" onSubmit={(e) => {
+          const name = String(formBody(e).display_name ?? "").trim();
+          const into = o.accounts.find((x: Row) => x.id !== a.id && x.name_norm === normName(name));
+          if (into && !window.confirm(`${into.display_name} is already a company. Move ${a.display_name}'s ${count(a.id)} member(s) and their jobs into ${into.display_name}?`)) return;
+          void act(`/accounts/${a.id}`, "PATCH", { row_version: a.row_version, display_name: name, merge: Boolean(into) }, into ? `Moved everyone into ${into.display_name}.` : "Company name saved.");
+        }}>
+          <label className="grow">{count(a.id)} member{count(a.id) === 1 ? "" : "s"}<input name="display_name" required maxLength={120} defaultValue={a.display_name} aria-label={`Name for ${a.display_name}`} /></label>
+          <button className="btn ghost">Save</button>
+        </form>
+      ))}
+    </article>
   );
 }
 
@@ -297,6 +380,7 @@ function Members({ o, act }: Props) {
   const [sort, setSort] = useState<"last" | "company" | "company_desc">("last");
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [companies, setCompanies] = useState(false);
   const open = o.members.find((m: Row) => m.id === openId);
   if (open) return <MemberDetail o={o} act={act} m={open} onBack={() => setOpenId(null)} />;
   const needle = q.trim().toLowerCase();
@@ -317,8 +401,10 @@ function Members({ o, act }: Props) {
         <input type="search" placeholder="Search name, company, email" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search members" />
         <CompanyFilter o={o} value={company} onChange={setCompany} count={(id) => o.members.filter((m: Row) => m.rewards_account_id === id).length} />
         <button type="button" className="btn ghost" onClick={() => downloadCsv(o)}>Download CSV</button>
+        <button type="button" className="btn ghost" onClick={() => setCompanies(!companies)}>{companies ? "Done" : "Companies"}</button>
         <button type="button" className="btn ghost" onClick={() => setAdding(!adding)}>{adding ? "Cancel" : "+ New member"}</button>
       </div>
+      {companies ? <Companies o={o} act={act} /> : null}
       {adding ? (
         <form className="card row" onSubmit={(e) => { const f = e.currentTarget; void act("/members", "POST", formBody(e), welcomeMsg("Member added.")).then((k) => { if (k) { f.reset(); setAdding(false); } }); }}>
           <label>Name<input name="full_name" required maxLength={120} /></label>
@@ -326,7 +412,7 @@ function Members({ o, act }: Props) {
           <label>Phone<input name="phone" type="tel" maxLength={30} /></label>
           <label>Role<select name="role" defaultValue="Designer">{["Designer", "Homebuilder", "Contractor", "Other"].map((r) => <option key={r}>{r}</option>)}</select></label>
           <label>Company<input name="company" required maxLength={120} list="rewards-companies" /></label>
-          <datalist id="rewards-companies">{o.accounts.map((a: Row) => <option key={a.id} value={a.display_name} />)}</datalist>
+          <CompanyList o={o} />
           <button className="btn">Add</button>
         </form>
       ) : null}

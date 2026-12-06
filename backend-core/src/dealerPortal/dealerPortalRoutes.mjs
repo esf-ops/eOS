@@ -99,6 +99,9 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
   app.post(`${A}/program/status`, ...staff((c, r) => service.setProgramStatus(c, r.body)));
   app.post(`${A}/members`, ...staff((c, r) => service.addMember(c, r.body)));
   app.patch(`${A}/members/:id`, ...staff((c, r) => service.updateMember(c, r.params.id, r.body)));
+  app.patch(`${A}/accounts/:id`, ...staff((c, r) => service.updateAccount(c, r.params.id, r.body)));
+  app.patch(`${A}/applications/:id`, ...staff((c, r) => service.editApplication(c, r.params.id, r.body)));
+  app.patch(`${A}/jobs/:id`, ...staff((c, r) => service.editJob(c, r.params.id, r.body)));
   app.post(`${A}/applications/:id`, ...staff((c, r) => service.declineApplication(c, r.params.id, r.body)));
   app.post(`${A}/jobs/:id/review`, ...staff((c, r) => service.reviewJob(c, r.params.id, r.body)));
   app.post(`${A}/jobs/:id/reconcile`, ...staff((c, r) => service.reconcileJob(c, r.params.id, r.body)));

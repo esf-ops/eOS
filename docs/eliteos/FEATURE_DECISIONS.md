@@ -5780,3 +5780,18 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 | **Revisit trigger** | More member emails (job approved, reward ready, payout sent); moving off Resend's free plan. |
 
 ---
+
+### 430. ESF Rewards — staff can fix what members typed (companies, members, sign-ups, jobs)
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Decision** | Staff with the `esf_rewards` head can correct member-entered text in the staff app: **company names** (Members → Companies), a **member's** name, phone, role and company (member page → Edit details), a **pending sign-up's** name, email, phone, role and company before approving (Queue → Fix details), and a **job's** name, customer, quote # and location (Queue → Fix details, or Edit on a member's job list). |
+| **Company merge** | Fixing a company name to one that already exists (same letters/digits, ignoring case and punctuation) asks to confirm, then moves every member and their jobs into the existing company. Nothing is deleted: the emptied company row stays and drops out of the dashboard. Moving one member to another company moves their jobs too, so company totals stay right. |
+| **Not editable** | A member's email (it is their sign-in; to change it, close the member and add them again), money, invoice numbers/totals, and statuses. Those keep their own flows. |
+| **Safety** | Same `row_version` compare-and-set as every staff action (a stale screen gets "refresh and try again"); every edit logs a `*.edited` / `account.renamed` / `account.merged` event with before/after values. A member name fix also updates their eliteOS profile name. |
+| **Why** | Chris: members may type a company wrong, and staff need everyone in the right company in the dashboard. |
+| **Impacted files/docs** | `backend-core/src/dealerPortal/dealerPortalService.mjs`, `dealerPortalRoutes.mjs` (PATCH `accounts/:id`, `applications/:id`, `jobs/:id`; `members/:id` now also edits details), `dealerPortalLogins.mjs`, `dev/browserDemoApi.mjs`, `dealerPortal.test.mjs`, `app-rewards-admin/src/RewardsAdminApp.tsx`, `styles.css`, `docs/eliteos/dealer-portal-rewards.md`. No schema change. |
+| **Revisit trigger** | Members needing to change their own sign-in email; deleting empty companies. |
+
+---

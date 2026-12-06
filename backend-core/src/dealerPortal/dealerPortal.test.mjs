@@ -453,6 +453,70 @@ if (testDb) {
   assert.equal(still.user_kind, "internal", "staff login never converted");
   ok("real database: member sign-in, outside-user profile, one head, suspend, staff email refused");
 }
+// ── staff fix what members typed: company names, member details, sign-ups, jobs
+{
+  const w = await world();
+  const ana = await enroll(w, "dana", "Hart Desing");
+  await enroll(w, "casey", "Hart Design");
+  const anaCtx = await ana();
+  const job = await w.s.submitJob(anaCtx, jobBody({ job_name: "Smtih kitchen", customer_name: "Smtih" }));
+  const acct = async (name) => (await w.store.list("accounts", { organization_id: ORG })).find((a) => a.display_name === name);
+  const typo = await acct("Hart Desing");
+
+  // rename to a name nobody has: plain rename
+  await w.s.updateAccount(staff, typo.id, { display_name: "Hart Designs LLC", row_version: typo.row_version });
+  let a = (await w.store.list("accounts", { id: typo.id }))[0];
+  assert.deepEqual([a.display_name, a.name_norm], ["Hart Designs LLC", "hartdesignsllc"]);
+  await rejects(w.s.updateAccount(staff, typo.id, { display_name: "X", row_version: typo.row_version }), "stale");
+  // rename to an existing company: refused until staff confirm the merge, then everyone moves
+  await rejects(w.s.updateAccount(staff, typo.id, { display_name: "hart design", row_version: a.row_version }), "company_exists");
+  await w.s.updateAccount(staff, typo.id, { display_name: "hart design", row_version: a.row_version, merge: true });
+  const real = await acct("Hart Design");
+  assert.equal((await w.store.list("members", { organization_id: ORG })).every((m) => m.rewards_account_id === real.id), true, "members moved");
+  assert.equal((await w.store.list("jobs", { id: job.id }))[0].rewards_account_id, real.id, "jobs moved");
+  let o = await w.s.adminOverview(staff);
+  assert.deepEqual(o.accounts.map((x) => x.display_name), ["Hart Design"], "emptied company drops out of the dashboard");
+  assert.equal(o.jobs[0].account_name, "Hart Design");
+
+  // member details + move to another (new) company, jobs follow
+  const m = (await w.store.list("members", { id: anaCtx.member.id }))[0];
+  await w.s.updateMember(staff, m.id, { full_name: "Ana Fixed", phone: "563-555-0100", role: "Contractor", company: "Fox Builders", row_version: m.row_version });
+  const m2 = (await w.store.list("members", { id: m.id }))[0];
+  const fox = await acct("Fox Builders");
+  assert.deepEqual([m2.full_name, m2.phone, m2.role, m2.rewards_account_id, m2.status, m2.email], ["Ana Fixed", "563-555-0100", "Contractor", fox.id, m.status, m.email]);
+  assert.equal((await w.store.list("jobs", { id: job.id }))[0].rewards_account_id, fox.id, "member's jobs follow");
+  await rejects(w.s.updateMember(staff, m.id, { full_name: "Old version", row_version: m.row_version }), "stale");
+  await rejects(w.s.updateMember(staff, m.id, { full_name: " ", row_version: m2.row_version }), "invalid");
+  await w.s.updateMember(staff, m.id, { rewards_account_id: real.id, row_version: m2.row_version });
+  assert.equal((await w.store.list("members", { id: m.id }))[0].rewards_account_id, real.id, "move by picking a company");
+
+  // job details; money and status untouched
+  const j = (await w.store.list("jobs", { id: job.id }))[0];
+  await w.s.editJob(staff, job.id, { job_name: "Smith kitchen", customer_name: "Smith", quote_ref: "Q-2001", location: "ESF Dyersville", row_version: j.row_version });
+  const j2 = (await w.store.list("jobs", { id: job.id }))[0];
+  assert.deepEqual([j2.job_name, j2.customer_name, j2.customer_name_norm, j2.quote_ref, j2.location, j2.status], ["Smith kitchen", "Smith", "smith", "Q-2001", "ESF Dyersville", "submitted"]);
+  await rejects(w.s.editJob(staff, job.id, { location: "Mars", row_version: j2.row_version }), "invalid");
+  await w.s.editJob(staff, job.id, { invoice_total_cents: 1, status: "payable", row_version: j2.row_version });
+  assert.equal((await w.store.list("jobs", { id: job.id }))[0].status, "submitted", "status can't be edited this way");
+
+  // a sign-up, before approving it
+  await w.s.apply(ORG, { full_name: "Cy Typo", company: "Hart Desgin", email: "cy@exmaple.test", role: "Designer", phone: "", accept_terms: true, terms_version: PROGRAM.terms_version });
+  const [app] = (await w.store.list("applications", { organization_id: ORG })).filter((x) => x.full_name === "Cy Typo");
+  await rejects(w.s.editApplication(staff, app.id, { email: "not-an-email", row_version: app.row_version }), "invalid");
+  await w.s.editApplication(staff, app.id, { full_name: "Cy Fixed", company: "Hart Design", email: "CY@Example.test", row_version: app.row_version });
+  const app2 = (await w.store.list("applications", { id: app.id }))[0];
+  assert.deepEqual([app2.full_name, app2.company, app2.email], ["Cy Fixed", "Hart Design", "cy@example.test"]);
+  const cy = await w.s.addMember(staff, { application_id: app.id, company: app2.company });
+  assert.deepEqual([cy.email, cy.full_name, cy.rewards_account_id], ["cy@example.test", "Cy Fixed", real.id], "approval uses the fixed sign-up");
+  await rejects(w.s.editApplication(staff, app.id, { full_name: "Late", row_version: app2.row_version + 1 }), "conflict");
+
+  const actions = (await w.store.list("events", { organization_id: ORG })).map((e) => e.action);
+  for (const x of ["account.renamed", "account.merged", "member.edited", "job.edited", "application.edited"]) assert.ok(actions.includes(x), x);
+  const [edit] = await w.store.list("events", { action: "member.edited" });
+  assert.deepEqual(edit.detail.changes.full_name, [m.full_name, "Ana Fixed"], "before/after logged");
+  ok("staff edits: rename or merge companies, fix member details and company, fix sign-ups before approval, fix job details; all logged");
+}
+
 // ── "You're approved" email
 {
   const html = buildWelcomeEmail({ fullName: "Dana <b>Demo</b>", email: "dana@example.test", company: "Oak & Ember", programName: "ESF Rewards", appUrl: "https://rewards.example.test/" });
