@@ -137,6 +137,22 @@ export const HEAD_LAUNCHER_CATALOG = [
     roleNote: "Admin / super_admin only in v1. Read-only. Exact identity links only — no writeback."
   },
   {
+    slug: "esf_rewards",
+    label: "ESF Rewards",
+    description: "Members who send ESF jobs: approve members and credit, reconcile paid invoices, send payouts.",
+    category: "Sales / Accounts",
+    href: "/esf-rewards",
+    roleNote: "Admins have it automatically. Grant per user in System Admin. Approving credit and reconciling decide who gets paid."
+  },
+  {
+    slug: "esf_rewards_member",
+    label: "ESF Rewards (members)",
+    description: "The member app: register jobs, track rewards, request payouts.",
+    category: "Sales / Accounts",
+    href: "/rewards",
+    roleNote: "Given automatically to ESF Rewards members when staff approve them. Not for ESF staff."
+  },
+  {
     slug: "install",
     label: "eliteOS Install Head",
     description: "Install scheduling and install-day boards.",
@@ -325,11 +341,12 @@ function defaultSlugSet(role, userKind) {
     return sanitizeSlugSet(["partner_quote", "dealer_resources"]);
   }
   if (r === "admin") {
-    return new Set(EOS_HEAD_SLUGS);
+    // The member app head is for outside ESF Rewards members only; staff use "esf_rewards".
+    return new Set(EOS_HEAD_SLUGS.filter((s) => s !== "esf_rewards_member"));
   }
   if (r === "executive") {
     // Jobs Command Center stays admin/super_admin-only until explicitly opened (FEATURE_DECISIONS).
-    const ex = EOS_HEAD_SLUGS.filter((s) => s !== "system_admin" && s !== "jobs_command_center");
+    const ex = EOS_HEAD_SLUGS.filter((s) => s !== "system_admin" && s !== "jobs_command_center" && s !== "esf_rewards" && s !== "esf_rewards_member");
     return new Set(ex);
   }
 
