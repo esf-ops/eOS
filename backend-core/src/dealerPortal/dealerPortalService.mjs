@@ -74,8 +74,9 @@ export function programSettings(program) {
  * payouts: Stripe Connect in production (not built yet); a fake one in the demo.
  * logins:  Supabase in production, so approving a member creates their email-code sign-in; the demo has none.
  * notify:  the "You're approved" email (dealerPortalEmails.mjs), only when DEALER_PORTAL_WELCOME_EMAIL_ENABLED=1.
+ * alerts:  staff alert emails for new sign-ups and jobs (dealerPortalEmails.mjs), only when DEALER_PORTAL_STAFF_ALERTS_ENABLED=1.
  */
-export function createDealerPortalService({ store, payouts = null, logins = null, notify = null, now = () => new Date() }) {
+export function createDealerPortalService({ store, payouts = null, logins = null, notify = null, alerts = null, now = () => new Date() }) {
   const today = () => centralDate(now());
 
   async function one(table, where, label) {
@@ -134,6 +135,13 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       status: "new"
     });
     await log(orgId, { kind: "public", userId: null }, "application.received", "application", row.id);
+    if (alerts) await alertLogged(orgId, { kind: "public", userId: null }, "application", row.id, alerts.signUp({ fullName: row.full_name, company: row.company, role: row.role, email: row.email, phone: row.phone }));
+  }
+
+  /** Staff alert emails are best-effort: a failure is logged, never thrown, so the sign-up or job always stands. */
+  async function alertLogged(orgId, actor, entityType, entityId, pending) {
+    const r = await pending;
+    await log(orgId, actor, "staff_alert", entityType, entityId, r?.sent ? { sent: true, message_id: r.messageId ?? null } : { sent: false, error: String(r?.error ?? "").slice(0, 200) });
   }
 
   // ── Member side ───────────────────────────────────────────────────────────
@@ -271,6 +279,10 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       submitted_at: now().toISOString()
     });
     await log(row.organization_id, ctx.actor, "job.submitted", "job", row.id, { path, location, quote_ref: quote });
+    if (alerts) {
+      const duplicate = (await findMatches(row.organization_id, row)).length > 0;
+      await alertLogged(row.organization_id, ctx.actor, "job", row.id, alerts.jobSubmitted({ memberName: ctx.member.full_name, company: ctx.account?.display_name ?? null, jobName: row.job_name, customerName: row.customer_name, location, path, quoteRef: quote, duplicate }));
+    }
     return row;
   }
 
@@ -340,7 +352,8 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       rate_bps: rateOf(program),
       settings: programSettings(program),
       payouts_connected: Boolean(payouts),
-      accounts: accounts.sort((a, b) => String(a.display_name).localeCompare(String(b.display_name))),
+      // A company with no one in it (emptied by a merge) drops out of the lists.
+      accounts: accounts.filter((a) => members.some((m) => m.rewards_account_id === a.id) || regs.some((r) => r.rewards_account_id === a.id)).sort((a, b) => String(a.display_name).localeCompare(String(b.display_name))),
       members: members.map((m) => ({ ...m, account_name: accountById.get(m.rewards_account_id)?.display_name ?? null })),
       jobs,
       payouts: pays
@@ -469,8 +482,124 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     await log(ctx.organizationId, ctx.actor, "application.declined", "application", a.id);
   }
 
+  /** Changed fields only, as { field: [before, after] }, for the event log. */
+  const changes = (row, patch) => Object.fromEntries(Object.entries(patch).filter(([k, v]) => (row[k] ?? null) !== (v ?? null)).map(([k, v]) => [k, [row[k] ?? null, v ?? null]]));
+  const has = (body, k) => body != null && Object.prototype.hasOwnProperty.call(body, k);
+
+  /**
+   * Staff fix a company's name. If the fixed name is a company that already exists ("Hart Desing" -> "Hart Design"),
+   * everyone in this company and their jobs move into that one (body.merge === true required). The emptied
+   * company stays in the table (nothing is deleted) and drops out of the dashboard.
+   */
+  async function updateAccount(ctx, id, body) {
+    const a = await one("accounts", { id, organization_id: ctx.organizationId }, "Company");
+    const display = requiredText(body?.display_name, 120, "Company");
+    const norm = normName(display);
+    if (!norm) throw bad("Enter the company name.");
+    const [into] = (await store.list("accounts", { organization_id: ctx.organizationId, name_norm: norm })).filter((x) => x.id !== a.id);
+    if (!into) {
+      if (display === a.display_name) return;
+      try {
+        await cas("accounts", { id: a.id, row_version: Number(body?.row_version) }, { display_name: display, name_norm: norm });
+      } catch (e) {
+        if (e instanceof UniqueViolation) throw conflict("Another company just took that name. Refresh and try again.");
+        throw e;
+      }
+      await log(ctx.organizationId, ctx.actor, "account.renamed", "account", a.id, { before: a.display_name, after: display });
+      return;
+    }
+    if (body?.merge !== true) throw conflict(`${into.display_name} is already a company. Move everyone into it?`, "company_exists");
+    const moved = await moveToAccount(ctx, { rewards_account_id: a.id }, into.id);
+    await log(ctx.organizationId, ctx.actor, "account.merged", "account", a.id, { from: a.display_name, into: into.display_name, into_id: into.id, ...moved });
+  }
+
+  /** Point every member and job matching `where` at another company. */
+  async function moveToAccount(ctx, where, accountId) {
+    const w = { organization_id: ctx.organizationId, ...where };
+    const members = await store.list("members", w);
+    for (const m of members) await store.update("members", { id: m.id, organization_id: ctx.organizationId }, { rewards_account_id: accountId });
+    const jobs = await store.list("jobs", w);
+    for (const r of jobs) await store.update("jobs", { id: r.id, organization_id: ctx.organizationId }, { rewards_account_id: accountId });
+    return { members: members.length, jobs: jobs.length };
+  }
+
+  /** Staff fix what a member typed: name, phone, role, company. Email is the sign-in and isn't changed here. */
+  async function editMember(ctx, m, body) {
+    const patch = {};
+    if (has(body, "full_name")) patch.full_name = requiredText(body.full_name, 120, "Name");
+    if (has(body, "phone")) patch.phone = optionalText(body.phone, 30, "Phone");
+    if (has(body, "role")) patch.role = ROLES.includes(body.role) ? body.role : null;
+    let account = null;
+    if (UUID_RE.test(String(body?.rewards_account_id ?? ""))) account = await one("accounts", { id: body.rewards_account_id, organization_id: ctx.organizationId }, "Company");
+    else if (has(body, "company")) account = await findOrCreateAccount(ctx, body.company);
+    const diff = changes(m, patch);
+    const moving = account && account.id !== m.rewards_account_id;
+    if (!Object.keys(diff).length && !moving) return;
+    await cas("members", { id: m.id, row_version: Number(body?.row_version) }, { ...patch, ...(moving ? { rewards_account_id: account.id } : {}) });
+    if (moving) {
+      const jobs = await store.list("jobs", { organization_id: ctx.organizationId, member_id: m.id });
+      for (const r of jobs) await store.update("jobs", { id: r.id, organization_id: ctx.organizationId }, { rewards_account_id: account.id });
+      const [from] = await store.list("accounts", { id: m.rewards_account_id });
+      diff.company = [from?.display_name ?? null, account.display_name];
+    }
+    if (diff.full_name && logins?.setName && m.auth_user_id) await logins.setName(m.auth_user_id, patch.full_name);
+    await log(ctx.organizationId, ctx.actor, "member.edited", "member", m.id, { changes: diff });
+  }
+
+  /** Staff fix a sign-up before approving it (wrong email, misspelled company, ...). */
+  async function editApplication(ctx, id, body) {
+    const a = await one("applications", { id, organization_id: ctx.organizationId }, "Sign-up");
+    if (a.status !== "new") throw conflict("This sign-up was already handled.");
+    const patch = {};
+    if (has(body, "full_name")) patch.full_name = requiredText(body.full_name, 120, "Name");
+    if (has(body, "company")) {
+      patch.company = requiredText(body.company, 120, "Company");
+      if (!normName(patch.company)) throw bad("Enter the company name.");
+    }
+    if (has(body, "role")) patch.role = ROLES.includes(body.role) ? body.role : null;
+    if (has(body, "phone")) patch.phone = optionalText(body.phone, 30, "Phone");
+    if (has(body, "email")) {
+      patch.email = text(body.email, 254).toLowerCase();
+      if (!EMAIL_RE.test(patch.email)) throw bad("Enter a valid email.");
+    }
+    const diff = changes(a, patch);
+    if (!Object.keys(diff).length) return;
+    await cas("applications", { id: a.id, status: "new", row_version: Number(body?.row_version) }, patch);
+    await log(ctx.organizationId, ctx.actor, "application.edited", "application", a.id, { changes: diff });
+  }
+
+  /** Staff fix a job's details: job name, customer, location, quote #. Money and status aren't touched. */
+  async function editJob(ctx, id, body) {
+    const r = await one("jobs", { id, organization_id: ctx.organizationId }, "Job");
+    const patch = {};
+    if (has(body, "job_name")) patch.job_name = requiredText(body.job_name, 80, "Job name");
+    if (has(body, "customer_name")) {
+      patch.customer_name = requiredText(body.customer_name, 120, "Customer name");
+      patch.customer_name_norm = normName(patch.customer_name);
+    }
+    if (has(body, "location")) {
+      patch.location = text(body.location, 80);
+      const program = await openProgram(ctx.organizationId);
+      if (patch.location !== r.location && !programSettings(program).locations.includes(patch.location)) throw bad("Choose an ESF location.");
+    }
+    if (has(body, "quote_ref")) {
+      const quote = optionalText(body.quote_ref, 40, "Quote or invoice number");
+      if (quote && !normRef(quote)) throw bad("Check the ESF quote or invoice number.");
+      patch.quote_ref = quote;
+      patch.quote_ref_norm = quote ? normRef(quote) : null;
+    }
+    const diff = changes(r, patch);
+    delete diff.customer_name_norm;
+    delete diff.quote_ref_norm;
+    if (!Object.keys(diff).length) return;
+    await cas("jobs", { id: r.id, row_version: Number(body?.row_version) }, patch);
+    await log(ctx.organizationId, ctx.actor, "job.edited", "job", r.id, { changes: diff });
+  }
+
+  /** Staff change a member's status (body.status) or fix their details (anything else). */
   async function updateMember(ctx, id, body) {
     const m = await one("members", { id, organization_id: ctx.organizationId }, "Member");
+    if (!has(body, "status")) return editMember(ctx, m, body);
     let status;
     if (body?.status === "suspended" || body?.status === "closed") status = body.status;
     else if (body?.status === "restore" && m.status === "suspended") status = !m.auth_user_id ? "invited" : m.terms_accepted_at ? "active" : "enrolling";
@@ -567,6 +696,6 @@ export function createDealerPortalService({ store, payouts = null, logins = null
   return {
     publicHome, apply,
     resolveMember, designerHome, acceptTerms, startPayoutSetup, submitJob, setQuoteRef, withdrawJob, requestPayout,
-    adminOverview, saveSettings, setProgramStatus, addMember, declineApplication, updateMember, reviewJob, reconcileJob, sendPayout
+    adminOverview, saveSettings, setProgramStatus, addMember, declineApplication, editApplication, updateMember, updateAccount, editJob, reviewJob, reconcileJob, sendPayout
   };
 }

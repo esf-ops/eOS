@@ -9,7 +9,7 @@ import { attachDealerPortalRoutes, createStaffGuards, createSupabaseDesignerIden
 import { createDealerPortalService } from "./dealerPortalService.mjs";
 import { createClient } from "@supabase/supabase-js";
 import { createMemoryStore, createSupabaseStore, TABLES } from "./dealerPortalStores.mjs";
-import { buildWelcomeEmail, createWelcomeEmailNotifier } from "./dealerPortalEmails.mjs";
+import { buildStaffAlertEmail, buildWelcomeEmail, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients, STAFF_ALERTS_PER_HOUR } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired, ESF_REWARDS_MEMBER_HEAD_SLUG } from "./dealerPortalLogins.mjs";
 import { normalizeInvoiceNumber, parseDollarsToCents, rewardCents, centralDate, looksLikeTaxId } from "./rewardsMath.mjs";
 import { COMPANIES, DESIGNERS, ORG, PROGRAM, STAFF_ID, createDemoPayouts, identityFor } from "./dev/dealerPortalFixtures.mjs";
@@ -118,6 +118,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   assert.equal((server.match(/maybeAttachDealerPortalRoutes|attachDealerPortalRoutes/g) ?? []).length, 2, "server.js only imports + calls the gated mount");
   const routes = readFileSync(new URL("./dealerPortalRoutes.mjs", import.meta.url), "utf8");
   assert.match(routes, /\[WELCOME_EMAIL_FLAG\] \?\? ""\)\.trim\(\) === "1"/, "approval email only when its flag is exactly 1");
+  assert.match(routes, /\[STAFF_ALERTS_FLAG\] \?\? ""\)\.trim\(\) === "1" && \/\^https:/, "staff alerts only when their flag is exactly 1");
   ok("only the gated approval email can send; the migration only creates its own 7 tables");
 }
 
@@ -453,6 +454,125 @@ if (testDb) {
   assert.equal(still.user_kind, "internal", "staff login never converted");
   ok("real database: member sign-in, outside-user profile, one head, suspend, staff email refused");
 }
+// ── staff fix what members typed: company names, member details, sign-ups, jobs
+{
+  const w = await world();
+  const ana = await enroll(w, "dana", "Hart Desing");
+  await enroll(w, "casey", "Hart Design");
+  const anaCtx = await ana();
+  const job = await w.s.submitJob(anaCtx, jobBody({ job_name: "Smtih kitchen", customer_name: "Smtih" }));
+  const acct = async (name) => (await w.store.list("accounts", { organization_id: ORG })).find((a) => a.display_name === name);
+  const typo = await acct("Hart Desing");
+
+  // rename to a name nobody has: plain rename
+  await w.s.updateAccount(staff, typo.id, { display_name: "Hart Designs LLC", row_version: typo.row_version });
+  let a = (await w.store.list("accounts", { id: typo.id }))[0];
+  assert.deepEqual([a.display_name, a.name_norm], ["Hart Designs LLC", "hartdesignsllc"]);
+  await rejects(w.s.updateAccount(staff, typo.id, { display_name: "X", row_version: typo.row_version }), "stale");
+  // rename to an existing company: refused until staff confirm the merge, then everyone moves
+  await rejects(w.s.updateAccount(staff, typo.id, { display_name: "hart design", row_version: a.row_version }), "company_exists");
+  await w.s.updateAccount(staff, typo.id, { display_name: "hart design", row_version: a.row_version, merge: true });
+  const real = await acct("Hart Design");
+  assert.equal((await w.store.list("members", { organization_id: ORG })).every((m) => m.rewards_account_id === real.id), true, "members moved");
+  assert.equal((await w.store.list("jobs", { id: job.id }))[0].rewards_account_id, real.id, "jobs moved");
+  let o = await w.s.adminOverview(staff);
+  assert.deepEqual(o.accounts.map((x) => x.display_name), ["Hart Design"], "emptied company drops out of the dashboard");
+  assert.equal(o.jobs[0].account_name, "Hart Design");
+
+  // member details + move to another (new) company, jobs follow
+  const m = (await w.store.list("members", { id: anaCtx.member.id }))[0];
+  await w.s.updateMember(staff, m.id, { full_name: "Ana Fixed", phone: "563-555-0100", role: "Contractor", company: "Fox Builders", row_version: m.row_version });
+  const m2 = (await w.store.list("members", { id: m.id }))[0];
+  const fox = await acct("Fox Builders");
+  assert.deepEqual([m2.full_name, m2.phone, m2.role, m2.rewards_account_id, m2.status, m2.email], ["Ana Fixed", "563-555-0100", "Contractor", fox.id, m.status, m.email]);
+  assert.equal((await w.store.list("jobs", { id: job.id }))[0].rewards_account_id, fox.id, "member's jobs follow");
+  await rejects(w.s.updateMember(staff, m.id, { full_name: "Old version", row_version: m.row_version }), "stale");
+  await rejects(w.s.updateMember(staff, m.id, { full_name: " ", row_version: m2.row_version }), "invalid");
+  await w.s.updateMember(staff, m.id, { rewards_account_id: real.id, row_version: m2.row_version });
+  assert.equal((await w.store.list("members", { id: m.id }))[0].rewards_account_id, real.id, "move by picking a company");
+
+  // job details; money and status untouched
+  const j = (await w.store.list("jobs", { id: job.id }))[0];
+  await w.s.editJob(staff, job.id, { job_name: "Smith kitchen", customer_name: "Smith", quote_ref: "Q-2001", location: "ESF Dyersville", row_version: j.row_version });
+  const j2 = (await w.store.list("jobs", { id: job.id }))[0];
+  assert.deepEqual([j2.job_name, j2.customer_name, j2.customer_name_norm, j2.quote_ref, j2.location, j2.status], ["Smith kitchen", "Smith", "smith", "Q-2001", "ESF Dyersville", "submitted"]);
+  await rejects(w.s.editJob(staff, job.id, { location: "Mars", row_version: j2.row_version }), "invalid");
+  await w.s.editJob(staff, job.id, { invoice_total_cents: 1, status: "payable", row_version: j2.row_version });
+  assert.equal((await w.store.list("jobs", { id: job.id }))[0].status, "submitted", "status can't be edited this way");
+
+  // a sign-up, before approving it
+  await w.s.apply(ORG, { full_name: "Cy Typo", company: "Hart Desgin", email: "cy@exmaple.test", role: "Designer", phone: "", accept_terms: true, terms_version: PROGRAM.terms_version });
+  const [app] = (await w.store.list("applications", { organization_id: ORG })).filter((x) => x.full_name === "Cy Typo");
+  await rejects(w.s.editApplication(staff, app.id, { email: "not-an-email", row_version: app.row_version }), "invalid");
+  await w.s.editApplication(staff, app.id, { full_name: "Cy Fixed", company: "Hart Design", email: "CY@Example.test", row_version: app.row_version });
+  const app2 = (await w.store.list("applications", { id: app.id }))[0];
+  assert.deepEqual([app2.full_name, app2.company, app2.email], ["Cy Fixed", "Hart Design", "cy@example.test"]);
+  const cy = await w.s.addMember(staff, { application_id: app.id, company: app2.company });
+  assert.deepEqual([cy.email, cy.full_name, cy.rewards_account_id], ["cy@example.test", "Cy Fixed", real.id], "approval uses the fixed sign-up");
+  await rejects(w.s.editApplication(staff, app.id, { full_name: "Late", row_version: app2.row_version + 1 }), "conflict");
+
+  const actions = (await w.store.list("events", { organization_id: ORG })).map((e) => e.action);
+  for (const x of ["account.renamed", "account.merged", "member.edited", "job.edited", "application.edited"]) assert.ok(actions.includes(x), x);
+  const [edit] = await w.store.list("events", { action: "member.edited" });
+  assert.deepEqual(edit.detail.changes.full_name, [m.full_name, "Ana Fixed"], "before/after logged");
+  ok("staff edits: rename or merge companies, fix member details and company, fix sign-ups before approval, fix job details; all logged");
+}
+
+// ── staff alert emails: every new sign-up and job
+{
+  assert.deepEqual(parseAlertRecipients(" Chris@Example.test, ops@example.test;bad, chris@example.test "), ["chris@example.test", "ops@example.test"]);
+  assert.deepEqual(parseAlertRecipients(""), []);
+  const e = buildStaffAlertEmail({ kind: "signup", adminUrl: "https://admin.example.test/", headline: "<b>Jo</b> · Hart\r\nBcc: x@evil.test", rows: [["Name", "<b>Jo</b>"], ["Phone", null]] });
+  assert.ok(!/[\r\n]/.test(e.subject), "subject is one line");
+  assert.ok(e.html.includes("&lt;b&gt;Jo&lt;/b&gt;") && !e.html.includes("<b>Jo</b>"), "escaped");
+  assert.ok(e.html.includes('href="https://admin.example.test"') && !e.html.includes(">Phone<"), "links to the staff app; empty rows dropped");
+
+  const sent = [];
+  const send = async (p) => (sent.push(p), { ok: true, messageId: `m${sent.length}` });
+  let clock = 0;
+  const alerts = createStaffAlertNotifier({ adminUrl: "https://admin.example.test", to: ["chris@example.test"], send, now: () => clock });
+  const store = await newStore();
+  const s = createDealerPortalService({ store, alerts, payouts: createDemoPayouts(), now: () => new Date("2026-11-20T18:00:00Z") });
+  await s.saveSettings(staff, PROGRAM);
+  await rejects(s.apply(ORG, { full_name: "Early", company: "X", email: "e@x.test", role: "Designer", accept_terms: true, terms_version: PROGRAM.terms_version }), "program_closed");
+  await s.setProgramStatus(staff, { status: "active" });
+  assert.equal(sent.length, 0, "nothing for a refused sign-up");
+  await s.apply(ORG, { full_name: "Jo Signup", company: "Hart Design", email: "jo@example.test", role: "Designer", phone: "319-555-0100", accept_terms: true, terms_version: PROGRAM.terms_version, website: "bot" });
+  assert.equal(sent.length, 0, "nothing for a bot");
+  await s.apply(ORG, { full_name: "Jo Signup", company: "Hart Design", email: "jo@example.test", role: "Designer", phone: "319-555-0100", accept_terms: true, terms_version: PROGRAM.terms_version });
+  assert.deepEqual([sent.length, sent[0].to, sent[0].provider], [1, ["chris@example.test"], "resend"]);
+  assert.match(sent[0].subject, /new sign-up · Jo Signup · Hart Design/);
+  assert.ok(sent[0].text.includes("Email: jo@example.test"));
+
+  const w = { store, s, t: { now: new Date("2026-11-20T18:00:00Z") } };
+  const dana = await enroll(w, "dana");
+  const casey = await enroll(w, "casey", COMPANIES[1]);
+  await s.submitJob(await dana(), jobBody({ job_name: "Hart kitchen", customer_name: "The Harts", quote_ref: "Q-5001" }));
+  const job = sent.at(-1);
+  assert.match(job.subject, /new job · Hart kitchen · Dana Demo/);
+  assert.ok(job.text.includes("Customer: The Harts") && job.text.includes(`Company: ${COMPANIES[0]}`) && !job.text.includes("duplicate"));
+  await s.submitJob(await casey(), jobBody({ customer_name: "the harts" }));
+  assert.ok(sent.at(-1).text.includes("Possible duplicate"), "duplicate flagged in the alert");
+
+  // a failing send never loses the sign-up; it's logged
+  const broken = createDealerPortalService({ store, alerts: createStaffAlertNotifier({ adminUrl: "https://a.test", to: ["c@a.test"], send: async () => { throw new Error("resend down"); } }), now: () => new Date("2026-11-20T18:00:00Z") });
+  await broken.apply(ORG, { full_name: "Still Saved", company: "Y", email: "y@example.test", role: "Other", accept_terms: true, terms_version: PROGRAM.terms_version });
+  assert.equal((await store.list("applications", { email: "y@example.test" })).length, 1);
+  const logged = await store.list("events", { action: "staff_alert" });
+  assert.ok(logged.some((x) => x.detail.sent === false && x.detail.error === "resend down") && logged.some((x) => x.detail.sent === true));
+
+  // flood guard: at most STAFF_ALERTS_PER_HOUR per hour
+  const capped = [];
+  let t2 = 0;
+  const flood = createStaffAlertNotifier({ adminUrl: "https://a.test", to: ["c@a.test"], send: async (p) => (capped.push(p), { ok: true }), now: () => t2 });
+  for (let i = 0; i < STAFF_ALERTS_PER_HOUR + 5; i++) await flood.signUp({ fullName: `P${i}`, company: "Z", email: `p${i}@a.test` });
+  assert.equal(capped.length, STAFF_ALERTS_PER_HOUR);
+  t2 = 3600_001;
+  await flood.signUp({ fullName: "Later", company: "Z", email: "later@a.test" });
+  assert.equal(capped.length, STAFF_ALERTS_PER_HOUR + 1, "resumes after the hour");
+  ok("staff alerts: one email per new sign-up and job (duplicates flagged), escaped, capped per hour, failures logged and never lose data");
+}
+
 // ── "You're approved" email
 {
   const html = buildWelcomeEmail({ fullName: "Dana <b>Demo</b>", email: "dana@example.test", company: "Oak & Ember", programName: "ESF Rewards", appUrl: "https://rewards.example.test/" });

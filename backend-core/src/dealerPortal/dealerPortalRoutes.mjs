@@ -14,7 +14,7 @@ import { createShareRateLimiter } from "../liveInventory/liveInventoryShares.js"
 import { isDealerPortalApiEnabled } from "./dealerPortalConfig.mjs";
 import { createDealerPortalService, DealerPortalError } from "./dealerPortalService.mjs";
 import { createSupabaseStore } from "./dealerPortalStores.mjs";
-import { WELCOME_EMAIL_FLAG, createWelcomeEmailNotifier } from "./dealerPortalEmails.mjs";
+import { STAFF_ALERTS_FLAG, STAFF_ALERT_EMAILS_ENV, WELCOME_EMAIL_FLAG, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired } from "./dealerPortalLogins.mjs";
 
 /** Verified token -> identity. Read-only: never creates or edits a profile. */
@@ -99,6 +99,9 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
   app.post(`${A}/program/status`, ...staff((c, r) => service.setProgramStatus(c, r.body)));
   app.post(`${A}/members`, ...staff((c, r) => service.addMember(c, r.body)));
   app.patch(`${A}/members/:id`, ...staff((c, r) => service.updateMember(c, r.params.id, r.body)));
+  app.patch(`${A}/accounts/:id`, ...staff((c, r) => service.updateAccount(c, r.params.id, r.body)));
+  app.patch(`${A}/applications/:id`, ...staff((c, r) => service.editApplication(c, r.params.id, r.body)));
+  app.patch(`${A}/jobs/:id`, ...staff((c, r) => service.editJob(c, r.params.id, r.body)));
   app.post(`${A}/applications/:id`, ...staff((c, r) => service.declineApplication(c, r.params.id, r.body)));
   app.post(`${A}/jobs/:id/review`, ...staff((c, r) => service.reviewJob(c, r.params.id, r.body)));
   app.post(`${A}/jobs/:id/reconcile`, ...staff((c, r) => service.reconcileJob(c, r.params.id, r.body)));
@@ -109,11 +112,15 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
 export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireAuth, requireHeadAccess, getSupabase }) {
   if (!isDealerPortalApiEnabled(env)) return false;
   const memberAppUrl = String(env.HEAD_URL_ESF_REWARDS_MEMBER ?? "").trim();
+  const staffAppUrl = String(env.HEAD_URL_ESF_REWARDS ?? "").trim();
+  const alertTo = parseAlertRecipients(env[STAFF_ALERT_EMAILS_ENV]);
   const service = createDealerPortalService({
     store: createSupabaseStore(getSupabase),
     logins: createSupabaseMemberLogins(getSupabase),
     // "You're approved" email: off unless the flag is on and the member app URL is known (the email links to it).
-    notify: String(env[WELCOME_EMAIL_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(memberAppUrl) ? createWelcomeEmailNotifier({ appUrl: memberAppUrl }) : null
+    notify: String(env[WELCOME_EMAIL_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(memberAppUrl) ? createWelcomeEmailNotifier({ appUrl: memberAppUrl }) : null,
+    // Staff alerts for new sign-ups and jobs: off unless the flag is on, the staff app URL is https and someone is on the list.
+    alerts: String(env[STAFF_ALERTS_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(staffAppUrl) && alertTo.length ? createStaffAlertNotifier({ adminUrl: staffAppUrl, to: alertTo }) : null
   });
   attachDealerPortalRoutes(app, {
     service,

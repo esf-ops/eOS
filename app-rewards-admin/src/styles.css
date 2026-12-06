@@ -99,3 +99,7 @@ thead th { background: #faf9f7; font-weight: 600; text-transform: uppercase; let
 .kpis dd { margin: 4px 0 0; font: 600 1.5rem var(--esf-display); font-variant-numeric: tabular-nums; }
 .pill[data-s="available"], .pill[data-s="payable"] { background: var(--esf-red-soft); color: var(--esf-red-dark); }
 @media (max-width: 720px) { .kpis { grid-template-columns: 1fr 1fr; } .kpis div:nth-child(2) { border-right: 0; } .kpis div:nth-child(-n + 2) { border-bottom: 1px solid #e6e2dc; } .tabs { border-radius: 14px; } }
+
+/* Staff fixes to what members typed */
+.edit { padding: 14px; border-radius: 12px; background: #faf8f5; border: 1px dashed #d9d3ca; }
+.link { background: none; border: 0; padding: 2px 0; font: inherit; font-weight: 600; color: var(--esf-red); cursor: pointer; text-decoration: underline; }

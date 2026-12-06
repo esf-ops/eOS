@@ -5780,3 +5780,32 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 | **Revisit trigger** | More member emails (job approved, reward ready, payout sent); moving off Resend's free plan. |
 
 ---
+
+### 430. ESF Rewards — staff can fix what members typed (companies, members, sign-ups, jobs)
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Decision** | Staff with the `esf_rewards` head can correct member-entered text in the staff app: **company names** (Members → Companies), a **member's** name, phone, role and company (member page → Edit details), a **pending sign-up's** name, email, phone, role and company before approving (Queue → Fix details), and a **job's** name, customer, quote # and location (Queue → Fix details, or Edit on a member's job list). |
+| **Company merge** | Fixing a company name to one that already exists (same letters/digits, ignoring case and punctuation) asks to confirm, then moves every member and their jobs into the existing company. Nothing is deleted: the emptied company row stays and drops out of the dashboard. Moving one member to another company moves their jobs too, so company totals stay right. |
+| **Not editable** | A member's email (it is their sign-in; to change it, close the member and add them again), money, invoice numbers/totals, and statuses. Those keep their own flows. |
+| **Safety** | Same `row_version` compare-and-set as every staff action (a stale screen gets "refresh and try again"); every edit logs a `*.edited` / `account.renamed` / `account.merged` event with before/after values. A member name fix also updates their eliteOS profile name. |
+| **Why** | Chris: members may type a company wrong, and staff need everyone in the right company in the dashboard. |
+| **Impacted files/docs** | `backend-core/src/dealerPortal/dealerPortalService.mjs`, `dealerPortalRoutes.mjs` (PATCH `accounts/:id`, `applications/:id`, `jobs/:id`; `members/:id` now also edits details), `dealerPortalLogins.mjs`, `dev/browserDemoApi.mjs`, `dealerPortal.test.mjs`, `app-rewards-admin/src/RewardsAdminApp.tsx`, `styles.css`, `docs/eliteos/dealer-portal-rewards.md`. No schema change. |
+| **Revisit trigger** | Members needing to change their own sign-in email; deleting empty companies. |
+
+---
+
+### 431. ESF Rewards — staff alert email for every new sign-up and job
+
+| Field | Detail |
+|-------|--------|
+| **Date** | 2026-12-06 |
+| **Decision** | Each new sign-up and each new job a member submits sends a short ESF-branded email to a staff alert list: who, company, the details they typed, a "Possible duplicate" note when another member already submitted that customer or quote #, and an Open the Queue button to rewards-admin. Same Resend client and sender as the approval email (`no-reply@eliteosfab.com`). Push notifications were considered; eliteOS has none today, so email first. |
+| **Why** | Chris needs to know when someone signs up or submits a job without checking the dashboard. |
+| **Gates** | Off unless `DEALER_PORTAL_STAFF_ALERTS_ENABLED=1`, `HEAD_URL_ESF_REWARDS` is https, and `DEALER_PORTAL_STAFF_ALERT_EMAILS` lists at least one address (comma separated, max 10). |
+| **Safety** | Best-effort: a failed send never loses the sign-up or job; each attempt logs a `staff_alert` event (sent / message id or short error). Sign-ups are public, so alerts are capped at 30 per hour per server instance to protect the Resend quota. Member text is HTML-escaped and subjects are forced to one line. |
+| **Impacted files/docs** | `backend-core/src/dealerPortal/dealerPortalEmails.mjs`, `dealerPortalService.mjs`, `dealerPortalRoutes.mjs`, `dealerPortal.test.mjs`, `docs/eliteos/dealer-portal-rewards.md`. No schema change. |
+| **Revisit trigger** | A daily digest instead of one email each; phone push notifications; more than Resend's free plan allows. |
+
+---

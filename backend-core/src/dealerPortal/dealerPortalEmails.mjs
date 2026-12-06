@@ -160,3 +160,115 @@ export function createWelcomeEmailNotifier({ appUrl, send = sendEstimateEmail })
     }
   };
 }
+
+// ── Staff alerts: a short email to ESF staff for each new sign-up and each new job ──────────
+
+export const STAFF_ALERTS_FLAG = "DEALER_PORTAL_STAFF_ALERTS_ENABLED";
+export const STAFF_ALERT_EMAILS_ENV = "DEALER_PORTAL_STAFF_ALERT_EMAILS";
+/** Sign-ups are public, so a flood can't run through the Resend quota: at most this many alerts per hour per server instance. */
+export const STAFF_ALERTS_PER_HOUR = 30;
+
+/** Member-typed text going into a subject line: one line, no control characters. */
+const oneLine = (s, max = 80) => String(s ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** Comma/space/semicolon separated list -> valid, lower-cased, de-duplicated addresses. */
+export function parseAlertRecipients(raw) {
+  return [...new Set(String(raw ?? "").split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)))].slice(0, 10);
+}
+
+/**
+ * @param {{ kind: "signup" | "job", adminUrl: string, rows: [string, string|null|undefined][], headline: string, note?: string|null }} a
+ * @returns {{ subject: string, html: string, text: string }}
+ */
+export function buildStaffAlertEmail(a) {
+  const base = String(a.adminUrl || "").replace(/\/+$/, "");
+  const label = a.kind === "signup" ? "New sign-up" : "New job";
+  const subject = `ESF Rewards: ${label.toLowerCase()} · ${oneLine(a.headline)}`;
+  const rows = a.rows.filter(([, v]) => v != null && String(v).trim() !== "");
+  const action = a.kind === "signup" ? "Approve or decline it in your Queue." : "Approve or decline it in your Queue.";
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><title>${esc(subject)}</title></head>
+<body style="margin:0;padding:0;background:${PORCELAIN};">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">${esc(oneLine(a.headline, 140))}. ${action}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${PORCELAIN};">
+  <tr>
+    <td align="center" style="padding:24px 12px;">
+      <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:560px;background:#ffffff;border-radius:14px;overflow:hidden;border-top:5px solid ${RED};">
+        <tr>
+          <td style="padding:24px 28px 6px 28px;font-family:${BODY};">
+            <div style="font-size:11px;letter-spacing:2.5px;text-transform:uppercase;color:${RED};font-weight:bold;">ESF Rewards · ${label}</div>
+            <div style="font-family:${DISPLAY};font-size:24px;line-height:30px;letter-spacing:1px;color:${INK};padding-top:8px;word-break:break-word;">${esc(a.headline)}</div>
+          </td>
+        </tr>
+        ${a.note ? `<tr><td style="padding:12px 28px 0 28px;"><div style="font-family:${BODY};font-size:14px;line-height:20px;color:${RED_DARK};background:#fdecec;border-radius:8px;padding:10px 12px;"><strong>${esc(a.note)}</strong></div></td></tr>` : ""}
+        <tr>
+          <td style="padding:14px 28px 4px 28px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${rows.map(([k, v]) => `
+              <tr>
+                <td valign="top" width="110" style="padding:7px 10px 7px 0;font-family:${BODY};font-size:13px;color:${MUTED};border-bottom:1px solid #f0ece6;">${esc(k)}</td>
+                <td valign="top" style="padding:7px 0;font-family:${BODY};font-size:15px;line-height:21px;color:${INK};border-bottom:1px solid #f0ece6;word-break:break-word;">${esc(v)}</td>
+              </tr>`).join("")}
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:20px 28px 26px 28px;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+              <td align="center" bgcolor="${RED}" style="border-radius:10px;background:${RED};">
+                <a href="${esc(base)}" style="display:inline-block;padding:13px 26px;font-family:${BODY};font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:10px;">Open the Queue</a>
+              </td>
+            </tr></table>
+            <div style="font-family:${BODY};font-size:12px;line-height:18px;color:${MUTED};padding-top:14px;">${action} You get this because you're on the ESF Rewards alert list.</div>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>`;
+  const text = [`ESF Rewards: ${label}`, "", a.headline, a.note ? `\n${a.note}` : "", "", ...rows.map(([k, v]) => `${k}: ${v}`), "", `${action} ${base}`].filter((l, i, arr) => l !== "" || arr[i - 1] !== "").join("\n");
+  return { subject, html, text };
+}
+
+/**
+ * The service's `alerts` dependency. Never throws: an alert that fails to send never loses a sign-up or job.
+ * @param {{ adminUrl: string, to: string[], send?: typeof sendEstimateEmail, now?: () => number }} cfg
+ */
+export function createStaffAlertNotifier({ adminUrl, to, send = sendEstimateEmail, now = () => Date.now() }) {
+  const sentAt = [];
+  async function deliver(email) {
+    const t = now();
+    while (sentAt.length && t - sentAt[0] > 3600_000) sentAt.shift();
+    if (sentAt.length >= STAFF_ALERTS_PER_HOUR) return { sent: false, error: "hourly alert limit reached" };
+    sentAt.push(t);
+    try {
+      const r = await send({ provider: "resend", from: FROM, to, ...email });
+      return r?.ok && !r?.skipped ? { sent: true, messageId: r.messageId ?? null } : { sent: false, error: String(r?.error || "not sent") };
+    } catch (e) {
+      return { sent: false, error: String(e?.message || e) };
+    }
+  }
+  return {
+    /** @param {{ fullName: string, company: string, role?: string|null, email: string, phone?: string|null }} s */
+    signUp(s) {
+      return deliver(buildStaffAlertEmail({
+        kind: "signup",
+        adminUrl,
+        headline: `${s.fullName} · ${s.company}`,
+        rows: [["Name", s.fullName], ["Company", s.company], ["Role", s.role], ["Email", s.email], ["Phone", s.phone]]
+      }));
+    },
+    /** @param {{ memberName: string, company?: string|null, jobName: string, customerName: string, location: string, path: string, quoteRef?: string|null, duplicate?: boolean }} j */
+    jobSubmitted(j) {
+      return deliver(buildStaffAlertEmail({
+        kind: "job",
+        adminUrl,
+        headline: `${j.jobName} · ${j.memberName}`,
+        note: j.duplicate ? "Possible duplicate: another member already submitted this customer or quote #." : null,
+        rows: [["Job", j.jobName], ["Customer", j.customerName], ["Member", j.memberName], ["Company", j.company], ["Location", j.location], ["Type", j.path === "sale" ? "Sale" : "Referral"], ["Quote #", j.quoteRef]]
+      }));
+    }
+  };
+}

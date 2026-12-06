@@ -47,6 +47,11 @@ export function createSupabaseMemberLogins(getSupabase) {
     },
     async setActive(userId, active) {
       await setProfileActive(getSupabase(), userId, active);
+    },
+    /** Keeps the member's eliteOS profile name in step when staff fix a misspelled name. */
+    async setName(userId, fullName) {
+      const { error } = await getSupabase().from("user_profiles").update({ full_name: fullName }).eq("id", userId).eq("user_kind", "dealer_partner");
+      if (error) throw new Error(error.message);
     }
   };
 }

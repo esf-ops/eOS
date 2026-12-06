@@ -107,6 +107,8 @@ npm run dev --prefix app-rewards-admin     # http://127.0.0.1:5292
 - **Payouts:** Requested (with the 48-hour clock and Send via Stripe), Ready not requested, Paid.
 - **Members:** search, company filter and sort, open jobs, ready/requested, paid this year and all time, last activity; click for a member's jobs. **Download CSV**: one row per job for analytics. Add a member directly.
 - **Settings:** program on/off, payout target, locations, banners, terms. The 2% is shown, not editable.
+- **Alerts:** every new sign-up and new job emails the staff alert list (`DEALER_PORTAL_STAFF_ALERT_EMAILS`, on with `DEALER_PORTAL_STAFF_ALERTS_ENABLED=1`), with an Open the Queue button. Possible duplicates are called out.
+- **Fixing typos:** Members → **Companies** renames a company (typing a company that already exists moves everyone into it). A member's page → **Edit details** fixes name, phone, role, or moves them to another company (their jobs follow). Queue → **Fix details** corrects a sign-up before approving or a new job's name, customer, quote # or location; member pages have **Edit** on each job too. Emails, money and statuses aren't editable this way. Every fix is logged.
 - Every list has a company filter. Styled in the showroom look (porcelain, Fraunces, Elite red) under the standard eliteOS topbar.
 
 ## Sign-in and access
