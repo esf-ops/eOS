@@ -39,6 +39,8 @@ const SLUG_TO_ENV_KEYS = Object.freeze({
   sales_ops: ["HEAD_URL_SALES_OPS"], // Sales Ops — personalized plans + Monday account operations
   slab_ai: ["HEAD_URL_SLAB_AI"], // slabOS AI Studio — specialized AI tool catalog
   jobs_command_center: ["HEAD_URL_JOBS_COMMAND_CENTER"], // Jobs Command Center — QB + Moraware job workspace
+  esf_rewards: ["HEAD_URL_ESF_REWARDS"], // ESF Rewards staff head (app-rewards-admin)
+  esf_rewards_member: ["HEAD_URL_ESF_REWARDS_MEMBER"], // ESF Rewards member app (app-dealer-portal); also its CORS origin
   // Public Digital Estimate origin for CORS only — not a launcher staff slug (see EOS_HEAD_SLUGS).
   digital_estimate: ["HEAD_URL_DIGITAL_ESTIMATE"]
 });

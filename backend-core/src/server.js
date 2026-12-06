@@ -21,6 +21,7 @@ import { attachQuoteRoutes } from "./quotes/quoteRoutes.js";
 import { attachQuoteFileRoutes } from "./files/quoteFileRoutes.js";
 import { attachTakeoffWorkspaceRoutes } from "./takeoff/takeoffWorkspaceRoutes.js";
 import { attachSlabInventoryRoutes, SLAB_INVENTORY_READ_HEAD_SLUGS } from "./slabInventory/slabInventoryApi.js";
+import { maybeAttachDealerPortalRoutes } from "./dealerPortal/dealerPortalRoutes.mjs";
 import { attachLiveInventoryShareRoutes } from "./liveInventory/liveInventoryShares.js";
 import { attachSlabPieceGeometryRoutes } from "./slabInventory/slabPieceGeometryRoutes.js";
 import { attachInstallDashboardRoutes } from "./install/installDashboardApi.js";
@@ -1286,6 +1287,13 @@ maybeAttachQuoteIntakeRoutes(app, {
       takeoffJobId,
       actorUserId
     })
+});
+
+// Dealer Portal + Designer Rewards: registers nothing unless DEALER_PORTAL_API_ENABLED=1
+maybeAttachDealerPortalRoutes(app, {
+  requireAuth,
+  requireHeadAccess,
+  getSupabase: supabaseServerClient
 });
 
 attachVisualizerRoutes(app, {
