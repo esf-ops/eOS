@@ -4,7 +4,7 @@ import { api, day, DEMO_TOKEN, ESF_LOGO_URL, homeUrl, initialsFor, nameFromEmail
 
 const REFRESH_MS = 60_000;
 
-const TABS = ["Queue", "Reconcile", "Payouts", "Members", "Settings"] as const;
+const TABS = ["Queue", "Invoices", "Payouts", "Members", "Settings"] as const;
 type Tab = (typeof TABS)[number];
 type Act = (path: string, method: string, body?: unknown, ok?: string | ((res: any) => string)) => Promise<boolean>;
 /** Confirmation after approving or adding a member, saying whether the "You're approved" email went out. */
@@ -15,7 +15,7 @@ const welcomeMsg = (what: string) => (res: any) =>
 type Props = { o: Overview; act: Act };
 
 const LABELS: Record<string, string> = {
-  submitted: "New", approved: "Approved", payable: "Reconciled", declined: "Declined", withdrawn: "Withdrawn",
+  submitted: "New", approved: "Approved", invoiced: "Final invoice sent", payable: "Reward ready", declined: "Declined", withdrawn: "Withdrawn",
   available: "Ready, not requested", queued: "Requested", sending: "Sending", sent: "Paid", new: "New",
   invited: "Approved, not signed in", enrolling: "Setting up", active: "Active", suspended: "Suspended", closed: "Closed",
   not_started: "Payouts not set up", pending: "Payout setup checking", ready: "Payouts ready", draft: "Draft", paused: "Paused", ended: "Ended",
@@ -156,7 +156,7 @@ function JobCard({ r, o, act }: { r: Row; o: Overview; act: Act }) {
         void act(`/jobs/${r.id}/review`, "POST", mode === "approved"
           ? { row_version: r.row_version, decision: "approved", credit_note: b.credit_note || undefined }
           : { row_version: r.row_version, decision: "declined", note: b.note },
-          mode === "approved" ? "Approved. It moves to Reconcile once the invoice is paid." : "Declined. The member sees your note.");
+          mode === "approved" ? "Approved. It moves to Invoices." : "Declined. The member sees your note.");
       }}>
         {mode === "approved"
           ? (earlier.length ? <label className="grow">Someone submitted this customer first. Why does this member get credit?<input name="credit_note" required maxLength={500} /></label> : null)
@@ -182,40 +182,91 @@ function Queue({ o, act }: Props) {
   );
 }
 
-// ── Reconcile: approved jobs, once installed and paid in full ───────────────
+// ── Invoices: approved jobs → final invoice sent (estimated reward) → paid in full (reward ready) ────
 
-function ReconcileCard({ r, act, rate }: { r: Row; act: Act; rate: number }) {
-  const [amount, setAmount] = useState("");
-  const cents = Math.round(Number(amount.replace(/[$,]/g, "")) * 100);
+/** An approved job with its final invoice entered shows as "Final invoice sent". */
+const jobStage = (r: Row) => (r.status === "approved" && r.invoice_total_cents != null ? "invoiced" : r.status);
+const rewardOf = (cents: number, rate: number) => Math.floor((cents * rate + 5000) / 10000);
+const toCents = (v: string) => Math.round(Number(v.replace(/[$,\s]/g, "")) * 100);
+const dollars = (c: number) => (c / 100).toFixed(2);
+
+function JobHead({ r, extra }: { r: Row; extra?: string }) {
+  return (
+    <header className="card-head">
+      <div><h3>{r.job_name}</h3><p className="muted">{r.customer_name} · {r.member_name} ({r.account_name}) · {r.location} · approved {day(r.reviewed_at)}{r.credit_note ? ` · ${r.credit_note}` : ""}{extra ? ` · ${extra}` : ""}</p></div>
+      <Pill s={jobStage(r)} />
+    </header>
+  );
+}
+
+/** Step 1: the final invoice went to the customer. Staff enter it; the estimated reward shows to the member. */
+function InvoiceForm({ r, act, rate, onDone }: { r: Row; act: Act; rate: number; onDone?: () => void }) {
+  const [amount, setAmount] = useState(r.invoice_total_cents ? dollars(Number(r.invoice_total_cents)) : "");
+  const cents = toCents(amount);
+  return (
+    <form className="row" onSubmit={(e) => {
+      const b = formBody(e);
+      void act(`/jobs/${r.id}/invoice`, "POST", { row_version: r.row_version, invoice_number: b.invoice_number, invoice_total: amount }, r.invoice_total_cents ? "Invoice updated." : "Marked final invoice sent. The member sees the estimated reward.").then((ok) => { if (ok) onDone?.(); });
+    }}>
+      <label>Final invoice #<input name="invoice_number" required maxLength={40} defaultValue={r.invoice_number ?? r.quote_ref ?? ""} /></label>
+      <label>Invoice total<input required inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+      <p className="reward">Estimated reward {cents > 0 ? usd(rewardOf(cents, rate)) : "–"}<small> ({pct(rate)})</small></p>
+      <button className="btn">{r.invoice_total_cents ? "Save invoice" : "Mark final invoice sent"}</button>
+    </form>
+  );
+}
+
+function SendInvoiceCard({ r, act, rate }: { r: Row; act: Act; rate: number }) {
   return (
     <article className="card">
-      <header className="card-head">
-        <div><h3>{r.job_name}</h3><p className="muted">{r.customer_name} · {r.member_name} ({r.account_name}) · {r.location} · approved {day(r.reviewed_at)}{r.credit_note ? ` · ${r.credit_note}` : ""}</p></div>
-        <Pill s="approved" />
-      </header>
-      <form className="row" onSubmit={(e) => {
-        const b = formBody(e);
-        void act(`/jobs/${r.id}/reconcile`, "POST", { row_version: r.row_version, invoice_number: b.invoice_number, invoice_total: amount, note: b.note || undefined, verified_paid: b.verified_paid === "on" }, "Reconciled. The member can request their payout.");
-      }}>
-        <label>Final invoice #<input name="invoice_number" required maxLength={40} defaultValue={r.quote_ref ?? ""} /></label>
-        <label>Final paid invoice total<input required inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
-        <p className="reward">Reward {cents > 0 ? usd(Math.floor((cents * rate + 5000) / 10000)) : "–"}</p>
-        <label className="grow">Note (optional)<input name="note" maxLength={500} placeholder="e.g. change order added a backsplash" /></label>
-        <label className="check"><input type="checkbox" name="verified_paid" required />Installed and paid in full</label>
-        <button className="btn">Reconcile</button>
-      </form>
+      <JobHead r={r} />
+      <InvoiceForm r={r} act={act} rate={rate} />
     </article>
   );
 }
 
-function Reconcile({ o, act }: Props) {
+/** Step 2: the customer paid in full. Staff confirm the final paid total; the reward is locked and the member is emailed. */
+function PaidInFullCard({ r, act, rate }: { r: Row; act: Act; rate: number }) {
+  const [fix, setFix] = useState(false);
+  const [amount, setAmount] = useState(dollars(Number(r.invoice_total_cents)));
+  const cents = toCents(amount);
+  const sentTotal = Number(r.invoice_total_cents);
+  return (
+    <article className="card">
+      <JobHead r={r} extra={`invoice #${r.invoice_number} · ${usd(sentTotal)} · estimated reward ${usd(rewardOf(sentTotal, rate))}`} />
+      {fix ? (
+        <div className="edit"><InvoiceForm r={r} act={act} rate={rate} onDone={() => setFix(false)} /><button type="button" className="link" onClick={() => setFix(false)}>Cancel</button></div>
+      ) : (
+        <form className="row" onSubmit={(e) => {
+          const b = formBody(e);
+          void act(`/jobs/${r.id}/reconcile`, "POST", { row_version: r.row_version, invoice_number: r.invoice_number, invoice_total: amount, note: b.note || undefined, verified_paid: b.verified_paid === "on" }, "Reward ready. The member can request their payout.");
+        }}>
+          <label>Final paid total<input required inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <p className="reward">Reward {cents > 0 ? usd(rewardOf(cents, rate)) : "–"}</p>
+          <label className="grow">Note (optional)<input name="note" maxLength={500} placeholder={cents !== sentTotal ? "Why the paid total changed" : "e.g. change order added a backsplash"} /></label>
+          <label className="check"><input type="checkbox" name="verified_paid" required />Installed and paid in full</label>
+          <button className="btn">Reward ready</button>
+          <button type="button" className="link" onClick={() => setFix(true)}>Fix invoice</button>
+        </form>
+      )}
+    </article>
+  );
+}
+
+function Invoices({ o, act }: Props) {
   const f = useCompanyFilter(o);
-  const list = o.jobs.filter((r: Row) => r.status === "approved" && f.keep(r)).reverse();
+  const approved = o.jobs.filter((r: Row) => r.status === "approved" && f.keep(r)).reverse();
+  const toSend = approved.filter((r: Row) => jobStage(r) === "approved");
+  const waiting = approved.filter((r: Row) => jobStage(r) === "invoiced");
   return (
     <>
       <div className="toolbar"><CompanyFilter o={o} value={f.company} onChange={f.setCompany} /></div>
-      <p className="note">Once a job is installed and the invoice is paid in full, enter the final invoice # and the paid total. The reward is {pct(o.rate_bps)} of that total.</p>
-      {list.length ? list.map((r: Row) => <ReconcileCard key={`${r.id}${r.row_version}`} r={r} act={act} rate={o.rate_bps} />) : <Empty>{f.company ? "Nothing to reconcile for this company." : "Nothing to reconcile."}</Empty>}
+      <h2>Send final invoice ({toSend.length})</h2>
+      <p className="note">When the final invoice goes to the customer, enter its number and total. The member sees "Final invoice sent" and an estimated reward of {pct(o.rate_bps)}.</p>
+      {toSend.length ? toSend.map((r: Row) => <SendInvoiceCard key={`${r.id}${r.row_version}`} r={r} act={act} rate={o.rate_bps} />) : <Empty>{f.company ? "No approved jobs waiting on an invoice for this company." : "No approved jobs waiting on an invoice."}</Empty>}
+      <h2>Waiting on payment ({waiting.length})</h2>
+      <p className="note">Once the job is installed and the invoice is paid in full, confirm the final paid total. The reward is {pct(o.rate_bps)} of it, and the member gets a "Reward ready" email.</p>
+      {waiting.length ? waiting.map((r: Row) => <PaidInFullCard key={`${r.id}${r.row_version}`} r={r} act={act} rate={o.rate_bps} />) : <Empty>{f.company ? "No invoices waiting on payment for this company." : "No invoices waiting on payment."}</Empty>}
     </>
   );
 }
@@ -350,7 +401,7 @@ function MemberDetail({ o, act, m, onBack }: Props & { m: Row; onBack: () => voi
       <h2>Jobs ({jobs.length})</h2>
       {editJob ? <article className="card"><header className="card-head"><h3>Fix job details</h3><EditToggle on set={() => setJobId(null)} /></header><JobEdit key={`${editJob.id}${editJob.row_version}`} r={editJob} o={o} act={act} onDone={() => setJobId(null)} /></article> : null}
       {jobs.length ? <div className="table"><table><thead><tr><th>Submitted</th><th>Job</th><th>Location</th><th>Invoice</th><th className="num">Total</th><th className="num">Reward</th><th>Status</th><th></th></tr></thead>
-        <tbody>{jobs.map((r: Row) => { const p = payFor.get(r.id); return <tr key={r.id}><td>{day(r.submitted_at)}</td><td><strong>{r.job_name}</strong><div className="muted small">{r.customer_name} · {pathText(r)}</div></td><td>{r.location}</td><td>{r.invoice_number ?? r.quote_ref ?? "–"}</td><td className="num">{money(Number(r.invoice_total_cents ?? 0))}</td><td className="num">{p ? usd(p.amount_cents) : "–"}</td><td><Pill s={p?.status ?? r.status} /></td><td><button type="button" className="link" onClick={() => setJobId(r.id)}>Edit</button></td></tr>; })}</tbody></table></div> : <Empty>No jobs yet.</Empty>}
+        <tbody>{jobs.map((r: Row) => { const p = payFor.get(r.id); return <tr key={r.id}><td>{day(r.submitted_at)}</td><td><strong>{r.job_name}</strong><div className="muted small">{r.customer_name} · {pathText(r)}</div></td><td>{r.location}</td><td>{r.invoice_number ?? r.quote_ref ?? "–"}</td><td className="num">{money(Number(r.invoice_total_cents ?? 0))}</td><td className="num">{p ? usd(p.amount_cents) : "–"}</td><td><Pill s={p?.status ?? jobStage(r)} /></td><td><button type="button" className="link" onClick={() => setJobId(r.id)}>Edit</button></td></tr>; })}</tbody></table></div> : <Empty>No jobs yet.</Empty>}
     </>
   );
 }
@@ -537,7 +588,7 @@ function BannerEditor({ banners, setBanners }: { banners: BannerDraft[]; setBann
 
 const Count = ({ v, max }: { v: string; max: number }) => <span className="count" aria-hidden>{v.length}/{max}</span>;
 
-const VIEWS: Record<Tab, (p: Props) => ReactNode> = { Queue, Reconcile, Payouts, Members, Settings };
+const VIEWS: Record<Tab, (p: Props) => ReactNode> = { Queue, Invoices, Payouts, Members, Settings };
 
 export function RewardsAdminApp() {
   const [token, setToken] = useState<string | null>(DEMO_TOKEN);
@@ -605,7 +656,7 @@ export function RewardsAdminApp() {
   ];
   const badge: Partial<Record<Tab, number>> = {
     Queue: (o?.applications.filter((a) => a.status === "new").length ?? 0) + (o?.jobs.filter((r) => r.status === "submitted").length ?? 0),
-    Reconcile: o?.jobs.filter((r) => r.status === "approved").length ?? 0,
+    Invoices: o?.jobs.filter((r) => r.status === "approved").length ?? 0,
     Payouts: o?.payouts.filter((p) => p.status === "queued" || p.status === "sending").length ?? 0,
   };
   return (

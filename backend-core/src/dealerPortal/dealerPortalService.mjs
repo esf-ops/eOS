@@ -175,8 +175,9 @@ export function createDealerPortalService({ store, payouts = null, logins = null
   const canSubmit = (ctx) => ctx.member.status === "active" && ctx.program?.status === "active";
 
   /** What a member sees about one job. Never another member's data, never internal notes. */
-  function jobForMember(r, payout) {
-    const stage = payout?.status === "sent" ? "paid" : payout?.status === "available" ? "ready" : payout ? "on_the_way" : r.status;
+  function jobForMember(r, payout, rate) {
+    const invoiced = r.status === "approved" && r.invoice_total_cents != null;
+    const stage = payout?.status === "sent" ? "paid" : payout?.status === "available" ? "ready" : payout ? "on_the_way" : invoiced ? "invoiced" : r.status;
     return {
       id: r.id,
       job_name: r.job_name,
@@ -189,6 +190,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       message: r.status === "declined" ? r.decline_note ?? null : null,
       invoice_total_cents: r.invoice_total_cents ?? null,
       reward_cents: payout ? Number(payout.amount_cents) : null,
+      estimated_reward_cents: invoiced ? rewardCents(Number(r.invoice_total_cents), rate) : null,
       payout_due_by: payout && payout.status !== "sent" ? payout.due_by : null,
       paid_at: payout?.status === "sent" ? payout.sent_at : null,
       row_version: r.row_version
@@ -200,7 +202,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     const [regs, pays] = await Promise.all([store.list("jobs", { member_id: member.id }), store.list("payouts", { member_id: member.id })]);
     const s = programSettings(program);
     const payByReg = new Map(pays.map((p) => [p.job_id, p]));
-    const jobs = regs.sort((a, b) => String(b.submitted_at).localeCompare(String(a.submitted_at))).map((r) => jobForMember(r, payByReg.get(r.id)));
+    const jobs = regs.sort((a, b) => String(b.submitted_at).localeCompare(String(a.submitted_at))).map((r) => jobForMember(r, payByReg.get(r.id), rateOf(program)));
     const year = today().slice(0, 4);
     const sent = pays.filter((p) => p.status === "sent");
     return {
@@ -627,6 +629,39 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     if (earlier.length && !reason) throw bad("Someone submitted this customer first. Say why this member gets credit.", "reason_required");
     await cas("jobs", at, { status: "approved", credit_note: reason, reviewed_by: ctx.actor.userId, reviewed_at: now().toISOString() });
     await log(ctx.organizationId, ctx.actor, "job.approved", "job", r.id, { credit_note: reason, earlier_matches: earlier.length });
+    await emailMember(ctx, r, "jobApproved", {});
+  }
+
+  /** Member emails about one job ("approved", "reward ready"). Best-effort: logged, never thrown, never undoes the step. */
+  async function emailMember(ctx, r, kind, extra) {
+    if (!notify?.[kind]) return;
+    const [m] = await store.list("members", { id: r.member_id, organization_id: ctx.organizationId });
+    if (!m || m.status === "suspended" || m.status === "closed" || !m.auth_user_id) return;
+    const program = await openProgram(ctx.organizationId);
+    const res = await notify[kind]({ fullName: m.full_name, email: m.email, jobName: r.job_name, customerName: r.customer_name, location: r.location, programName: program?.name ?? null, locations: programSettings(program).locations, ...extra });
+    await log(ctx.organizationId, ctx.actor, `member.email.${kind}`, "job", r.id, res?.sent ? { sent: true, message_id: res.messageId ?? null } : { sent: false, error: String(res?.error ?? "").slice(0, 200) });
+  }
+
+  /**
+   * Final invoice sent: ESF has invoiced the customer. Staff enter the final invoice # and total; the member sees
+   * "Final invoice sent" with an estimated reward (2% of that total). Can be re-entered to fix a typo until reconciled.
+   */
+  async function sendInvoice(ctx, id, body) {
+    const r = await one("jobs", { id, organization_id: ctx.organizationId }, "Job");
+    if (r.status !== "approved") throw conflict("Approve the job first.");
+    const invoice = requiredText(body?.invoice_number, 40, "Invoice number");
+    const norm = normRef(invoice);
+    if (!norm) throw bad("Enter the final ESF invoice number.");
+    const total = parseDollarsToCents(body?.invoice_total);
+    if (!total) throw bad("Enter the invoice total, like 6,420.00.");
+    try {
+      await cas("jobs", { id: r.id, status: "approved", row_version: Number(body?.row_version) }, { invoice_number: invoice, invoice_number_norm: norm, invoice_total_cents: total });
+    } catch (e) {
+      if (e instanceof UniqueViolation) throw conflict("That invoice is already on another job.", "duplicate_invoice");
+      throw e;
+    }
+    const rate = rateOf(await openProgram(ctx.organizationId));
+    await log(ctx.organizationId, ctx.actor, r.invoice_total_cents == null ? "job.invoice_sent" : "job.invoice_fixed", "job", r.id, { invoice, total_cents: total, estimated_reward_cents: rewardCents(total, rate) });
   }
 
   /**
@@ -669,6 +704,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       if (!(e instanceof UniqueViolation)) throw e;
     }
     await log(ctx.organizationId, ctx.actor, "job.reconciled", "job", r.id, { invoice, total_cents: total, rate_bps: rate, amount_cents: amount, note });
+    if (payout) await emailMember(ctx, r, "rewardReady", { rewardCents: amount, invoiceTotalCents: total });
     return payout;
   }
 
@@ -696,6 +732,6 @@ export function createDealerPortalService({ store, payouts = null, logins = null
   return {
     publicHome, apply,
     resolveMember, designerHome, acceptTerms, startPayoutSetup, submitJob, setQuoteRef, withdrawJob, requestPayout,
-    adminOverview, saveSettings, setProgramStatus, addMember, declineApplication, editApplication, updateMember, updateAccount, editJob, reviewJob, reconcileJob, sendPayout
+    adminOverview, saveSettings, setProgramStatus, addMember, declineApplication, editApplication, updateMember, updateAccount, editJob, reviewJob, sendInvoice, reconcileJob, sendPayout
   };
 }
