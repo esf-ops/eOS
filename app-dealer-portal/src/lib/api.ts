@@ -14,6 +14,7 @@ export interface Job {
   estimated_reward_cents?: number | null;
   payout_due_by: string | null;
   paid_at: string | null;
+  payout_note?: string | null;
   row_version: number;
 }
 export interface Banner { headline: string; body: string; sponsor: string | null }

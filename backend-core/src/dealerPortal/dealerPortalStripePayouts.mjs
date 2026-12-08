@@ -15,6 +15,8 @@
  * optional STRIPE_API_VERSION. The member app URL (HEAD_URL_ESF_REWARDS_MEMBER) is where Stripe sends members back.
  */
 
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 export const STRIPE_API_VERSION = "2026-11-18.endive";
 const BASE = "https://api.stripe.com";
 
@@ -24,6 +26,35 @@ export function stripeEnvironment(apiKey) {
   if (/^(sk|rk)_test_\w+$/.test(k)) return "sandbox";
   if (/^(sk|rk)_live_\w+$/.test(k)) return "production";
   throw new Error("STRIPE_PAYOUTS_SECRET_KEY must be a Stripe secret or restricted key (sk_test_/rk_test_ or sk_live_/rk_live_).");
+}
+
+/**
+ * Checks Stripe's webhook signature (header "Stripe-Signature: t=<unix>,v1=<hex>[,v1=...]") over the RAW body,
+ * HMAC-SHA256 with the endpoint's signing secret (whsec_...). Rejects anything older than 5 minutes (replays).
+ * @returns {boolean}
+ */
+export function verifyStripeSignature(rawBody, header, secret, { nowSec = Math.floor(Date.now() / 1000), toleranceSec = 300 } = {}) {
+  if (!secret || !header || rawBody == null) return false;
+  const parts = String(header).split(",").map((p) => p.trim().split("="));
+  const t = Number(parts.find(([k]) => k === "t")?.[1]);
+  const sigs = parts.filter(([k]) => k === "v1").map(([, v]) => String(v ?? ""));
+  if (!Number.isFinite(t) || !sigs.length || Math.abs(nowSec - t) > toleranceSec) return false;
+  const body = Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : String(rawBody);
+  const expected = Buffer.from(createHmac("sha256", String(secret)).update(`${t}.${body}`).digest("hex"));
+  return sigs.some((v) => {
+    const got = Buffer.from(v);
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  });
+}
+
+/** Plain-English reason for a payment Stripe failed, returned or canceled after ESF sent it. */
+export function paymentProblem(payment) {
+  const st = String(payment?.status ?? "");
+  const why = String(payment?.status_details?.[st]?.reason ?? "").replace(/_/g, " ").trim();
+  if (st === "returned") return `The member's bank sent this payout back${why ? ` (${why})` : ""}. Check their bank details with them, then send again.`;
+  if (st === "failed") return `Stripe couldn't send this payout${why ? ` (${why})` : ""}. Check it in Stripe, then send again.`;
+  if (st === "canceled") return "This payout was canceled in Stripe before it was paid. Send it again when ready.";
+  return null;
 }
 
 class PayoutError extends Error {
@@ -127,7 +158,7 @@ export function createStripePayouts({ apiKey, financialAccountId, appUrl, apiVer
      * Creates the member's Stripe recipient (once) and returns where to send them:
      * { ready: true, accountRef, label } once their bank is active, else { ready: false, accountRef, url } (Stripe's page).
      */
-    async onboardingLink({ memberId, email, name, existingRef }) {
+    async onboardingLink({ memberId, email, name, existingRef, update = false }) {
       let ref = existingRef && /^acct_\w+$/.test(existingRef) ? existingRef : null;
       if (!ref) {
         const r = await call("POST", "/v2/core/accounts", {
@@ -144,13 +175,15 @@ export function createStripePayouts({ apiKey, financialAccountId, appUrl, apiVer
         if (r.status !== 200 || !r.data?.id) throw fail("create recipient", r);
         ref = String(r.data.id);
         if (achStatus(r.data) === "active") return { ready: true, accountRef: ref, label: await bankLabel(ref), url: null };
-      } else {
+      } else if (!update) {
         const acct = await getAccount(ref);
         if (achStatus(acct) === "active") return { ready: true, accountRef: ref, label: await bankLabel(ref), url: null };
       }
       const back = `${app}/partners`;
+      // "account_update" lets a member who is already set up change their bank account on Stripe's page.
+      const type = update && existingRef ? "account_update" : "account_onboarding";
       const link = await call("POST", "/v2/core/account_links", {
-        body: { account: ref, use_case: { type: "account_onboarding", account_onboarding: { return_url: `${back}?payouts=done`, refresh_url: `${back}?payouts=again` } } }
+        body: { account: ref, use_case: { type, [type]: { return_url: `${back}?payouts=done`, refresh_url: `${back}?payouts=again` } } }
       });
       if (link.status !== 200 || !link.data?.url) throw fail("account link", link);
       return { ready: false, accountRef: ref, url: String(link.data.url) };
@@ -187,6 +220,14 @@ export function createStripePayouts({ apiKey, financialAccountId, appUrl, apiVer
       if (st === "failed" || st === "canceled" || st === "returned") throw new PayoutError(`stripe payment ${r.data.id} ${st}`, `Stripe marked this payout ${st}. Check it in Stripe.`);
       balanceCache = null;
       return { ref: String(r.data.id), status: st || null };
+    },
+
+    /** Stripe's current copy of one payment (webhooks only say "something changed"; this is the truth). */
+    async getPayment(id) {
+      if (!/^obp_\w+$/.test(String(id ?? ""))) throw new PayoutError(`bad payment id ${id}`, "Unknown payment.");
+      const r = await call("GET", `/v2/money_management/outbound_payments/${encodeURIComponent(id)}`);
+      if (r.status !== 200 || !r.data?.id) throw fail("get payment", r);
+      return r.data;
     },
 
     /** ESF's available Stripe payout balance in cents (cached 60s), or null if it can't be read. Never throws. */

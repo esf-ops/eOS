@@ -16,13 +16,38 @@ const STEPS = ["Job submitted", "Job approved", "Final invoice sent", "Reward re
 const DONE_COUNT: Partial<Record<Stage, number>> = { submitted: 1, approved: 2, invoiced: 3, ready: 4, on_the_way: 4, paid: 5 };
 const CLOSED: Stage[] = ["paid", "declined", "withdrawn"];
 
+/** Every job ESF has paid for, newest first, as a simple list with totals. */
+function PaidList({ jobs }: { jobs: Job[] }) {
+  if (!jobs.length) return <p className="rw-empty">Jobs ESF has paid you for show up here.</p>;
+  const reward = jobs.reduce((t, j) => t + (j.reward_cents ?? 0), 0);
+  const invoiced = jobs.reduce((t, j) => t + (j.invoice_total_cents ?? 0), 0);
+  return (
+    <div className="rw-paid" role="table" aria-label="Paid jobs">
+      <div className="rw-paid-row rw-paid-headrow" role="row">
+        <span role="columnheader">Paid</span><span role="columnheader">Job</span><span role="columnheader" className="num">Final invoice</span><span role="columnheader" className="num">Reward</span>
+      </div>
+      {jobs.map((j) => (
+        <div className="rw-paid-row" role="row" key={j.id}>
+          <span role="cell" className="rw-paid-date">{j.paid_at ? day(j.paid_at) : "–"}</span>
+          <span role="cell" className="rw-paid-job"><strong>{j.job_name}</strong><small>{j.customer_name} · {j.location}{j.quote_ref ? ` · #${j.quote_ref}` : ""}</small></span>
+          <span role="cell" className="num rw-paid-inv">{j.invoice_total_cents != null ? usd(j.invoice_total_cents) : "–"}</span>
+          <span role="cell" className="num rw-paid-amt">{j.reward_cents != null ? usd(j.reward_cents) : "–"}</span>
+        </div>
+      ))}
+      <div className="rw-paid-row rw-paid-total" role="row">
+        <span role="cell">{jobs.length} {jobs.length === 1 ? "job" : "jobs"}</span><span role="cell" /><span role="cell" className="num rw-paid-inv">{usd(invoiced)}</span><span role="cell" className="num rw-paid-amt">{usd(reward)}</span>
+      </div>
+    </div>
+  );
+}
+
 function nextStep(j: Job): string | null {
   switch (j.stage) {
     case "submitted": return j.quote_ref ? "ESF is reviewing it." : "ESF is reviewing it. Add the ESF quote # when you have it.";
     case "approved": return "Approved. Next, ESF sends the final invoice.";
     case "invoiced": return `Final invoice sent${j.invoice_total_cents ? ` (${usd(j.invoice_total_cents)})` : ""}. Your reward is ready once it's paid in full.`;
     case "ready": return `Invoice paid in full${j.invoice_total_cents ? ` (${usd(j.invoice_total_cents)})` : ""}. Request your payout above.`;
-    case "on_the_way": return j.payout_due_by ? `Payout requested. Arrives by ${when(j.payout_due_by)}.` : "Payout requested.";
+    case "on_the_way": return j.payout_note ?? (j.payout_due_by ? `Payout requested. Arrives by ${when(j.payout_due_by)}.` : "Payout requested.");
     case "paid": return j.paid_at ? `Paid ${day(j.paid_at)}.` : "Paid.";
     case "declined": return j.message ?? "ESF declined this job.";
     default: return null;
@@ -66,17 +91,18 @@ function QuoteForm({ j, run }: { j: Job; run: Run }) {
   );
 }
 
-export function RewardsHome({ home, run, go, onSignOut, onPayoutSetup }: { home: PortalHome; run: Run; go: (to: "home" | "submit") => void; onSignOut: () => void; onPayoutSetup: () => Promise<void> }) {
+export function RewardsHome({ home, run, go, onSignOut, onPayoutSetup }: { home: PortalHome; run: Run; go: (to: "home" | "submit") => void; onSignOut: () => void; onPayoutSetup: (update?: boolean) => Promise<void> }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [requested, setRequested] = useState(false);
-  const [show, setShow] = useState<"open" | "done">("open");
+  const [show, setShow] = useState<"open" | "paid" | "closed">("open");
   const { totals, program } = home;
   const sla = program?.payout_sla_hours ?? 48;
   const payoutsReady = home.member.payout_status === "ready";
   const open = home.jobs.filter((j) => !CLOSED.includes(j.stage));
-  const done = home.jobs.filter((j) => CLOSED.includes(j.stage));
-  const list = show === "open" ? open : done;
+  const paid = home.jobs.filter((j) => j.stage === "paid").sort((a, b) => String(b.paid_at).localeCompare(String(a.paid_at)));
+  const closed = home.jobs.filter((j) => CLOSED.includes(j.stage) && j.stage !== "paid");
+  const list = show === "open" ? open : closed;
 
   async function act(fn: () => Promise<void>) {
     setError(null);
@@ -126,6 +152,12 @@ export function RewardsHome({ home, run, go, onSignOut, onPayoutSetup }: { home:
           <div><dt>Paid all time</dt><dd>{usd(totals.paid_cents)}</dd></div>
         </dl>
       </div>
+      {payoutsReady && home.member.payout_method ? (
+        <p className="rw-method">
+          <span>Paid to: <strong>{home.member.payout_method}</strong></span>
+          <button type="button" className="portal-link" disabled={busy} onClick={() => act(() => onPayoutSetup(true))}>Change bank account</button>
+        </p>
+      ) : null}
 
       <button type="button" className="portal-action portal-action--primary" disabled={!home.can_submit} onClick={() => go("submit")}>
         <strong>Submit a job</strong>
@@ -138,10 +170,11 @@ export function RewardsHome({ home, run, go, onSignOut, onPayoutSetup }: { home:
           <h2>My jobs</h2>
           <div className="portal-seg" role="group" aria-label="Show">
             <button type="button" aria-pressed={show === "open"} onClick={() => setShow("open")}>Open ({open.length})</button>
-            <button type="button" aria-pressed={show === "done"} onClick={() => setShow("done")}>Finished ({done.length})</button>
+            <button type="button" aria-pressed={show === "paid"} onClick={() => setShow("paid")}>Paid ({paid.length})</button>
+            {closed.length ? <button type="button" aria-pressed={show === "closed"} onClick={() => setShow("closed")}>Closed ({closed.length})</button> : null}
           </div>
         </div>
-        {list.length === 0 ? <p className="rw-empty">{show === "open" ? "Jobs you submit show up here." : "Paid and closed jobs show up here."}</p> : (
+        {show === "paid" ? <PaidList jobs={paid} /> : list.length === 0 ? <p className="rw-empty">{show === "open" ? "Jobs you submit show up here." : "Declined and withdrawn jobs show up here."}</p> : (
           <ul className="rw-cards">
             {list.map((j) => {
               const note = nextStep(j);
