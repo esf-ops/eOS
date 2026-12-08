@@ -11,7 +11,8 @@ import { createClient } from "@supabase/supabase-js";
 import { createMemoryStore, createSupabaseStore, TABLES } from "./dealerPortalStores.mjs";
 import { buildStaffAlertEmail, buildJobUpdateEmail, buildWelcomeEmail, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients, STAFF_ALERTS_PER_HOUR } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired, ESF_REWARDS_MEMBER_HEAD_SLUG } from "./dealerPortalLogins.mjs";
-import { createStripePayouts, stripeEnvironment } from "./dealerPortalStripePayouts.mjs";
+import { createStripePayouts, paymentProblem, stripeEnvironment, verifyStripeSignature } from "./dealerPortalStripePayouts.mjs";
+import { createHmac } from "node:crypto";
 import { payoutsFromEnv } from "./dealerPortalRoutes.mjs";
 import { normalizeInvoiceNumber, parseDollarsToCents, rewardCents, centralDate, looksLikeTaxId } from "./rewardsMath.mjs";
 import { COMPANIES, DESIGNERS, ORG, PROGRAM, STAFF_ID, createDemoPayouts, identityFor } from "./dev/dealerPortalFixtures.mjs";
@@ -693,6 +694,9 @@ if (testDb) {
         return reply(200, { data: [{ id: "usba_test1", type: "bank_account", bank_account: { last4: "6789" } }] });
       } else if (u.pathname === `/v2/money_management/financial_accounts/${FA}`) {
         return reply(200, { id: FA, balance: { available: { usd: { value: balance, currency: "usd" } } } });
+      } else if (init.method === "GET" && u.pathname.startsWith("/v2/money_management/outbound_payments/")) {
+        const pay = payments.get(decodeURIComponent(u.pathname.split("/").pop()));
+        return pay ? reply(200, pay) : reply(404, { error: { code: "not_found" } });
       } else if (u.pathname === "/v2/money_management/outbound_payments") {
         const a = accounts.get(body.to.recipient);
         if (!a?.active) return reply(400, { error: { code: "recipient_capability_not_active", message: "not active" } });
@@ -704,7 +708,8 @@ if (testDb) {
       if (k) byKey.set(k, out);
       return reply(200, out);
     };
-    return { f, calls, accounts, payments, setMode: (m) => { mode = m; }, activate: (id) => { accounts.get(id).active = true; } };
+    const setPayment = (id, status, reason) => Object.assign(payments.get(id), { status, status_details: reason ? { [status]: { reason } } : null });
+    return { f, calls, accounts, payments, setPayment, setMode: (m) => { mode = m; }, activate: (id) => { accounts.get(id).active = true; } };
   }
 
   assert.deepEqual([stripeEnvironment("sk_test_x"), stripeEnvironment("rk_test_x"), stripeEnvironment("rk_live_x")], ["sandbox", "sandbox", "production"]);
@@ -775,6 +780,78 @@ if (testDb) {
   fake.setMode({ status: 503, code: "api_error" });
   assert.equal((await s.designerHome(await dana())).member.payout_status, "ready", "a Stripe outage never breaks the member's page");
   fake.setMode(null);
-  ok("Stripe: key picks sandbox/live; one recipient per member; Stripe-hosted bank setup, ready only once ACH is active; one payment per payout via Idempotency-Key; errors go back to the queue with a reason; staff see mode + balance");
+
+  // ── After Send: Stripe webhooks (posted / returned), bank change, member Paid list data
+  const WHSEC = "whsec_test_secret";
+  const sign = (body, t = Math.floor(Date.now() / 1000), secret = WHSEC) => `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
+  const ev = (type, id) => JSON.stringify({ id: `evt_${Math.random().toString(36).slice(2)}`, object: "v2.core.event", type, related_object: { id, type: "v2.money_management.outbound_payment", url: `/v2/money_management/outbound_payments/${id}` } });
+  assert.ok(verifyStripeSignature("{}", sign("{}"), WHSEC));
+  assert.ok(!verifyStripeSignature("{}", sign("{}", undefined, "whsec_other"), WHSEC), "wrong secret");
+  assert.ok(!verifyStripeSignature('{"x":1}', sign("{}"), WHSEC), "tampered body");
+  assert.ok(!verifyStripeSignature("{}", sign("{}", Math.floor(Date.now() / 1000) - 600), WHSEC), "old replay");
+  assert.ok(!verifyStripeSignature("{}", undefined, WHSEC));
+  assert.match(paymentProblem({ status: "returned", status_details: { returned: { reason: "account_closed" } } }), /bank sent this payout back \(account closed\)/);
+
+  const alertsSent = [];
+  const s2 = createDealerPortalService({ store: w.store, payouts: sp, alerts: { payoutReturned: async (a) => (alertsSent.push(a), { sent: true, messageId: "m1" }) }, now: () => w.t.now });
+  const appW = express();
+  attachDealerPortalRoutes(appW, { service: s2, designerIdentity: async () => null, staffGuards: [], payoutWebhook: { secret: WHSEC, payouts: sp, verify: verifyStripeSignature, problemOf: paymentProblem } });
+  const appOff = express();
+  attachDealerPortalRoutes(appOff, { service: s2, designerIdentity: async () => null, staffGuards: [] });
+  const sw = appW.listen(0, "127.0.0.1"), so = appOff.listen(0, "127.0.0.1");
+  await Promise.all([sw, so].map((x) => new Promise((r) => (x.listening ? r() : x.once("listening", r)))));
+  const hook = (srv, body, sig = sign(body)) => fetch(`http://127.0.0.1:${srv.address().port}/api/dealer-portal/stripe-webhook`, { method: "POST", headers: { "Content-Type": "application/json", "Stripe-Signature": sig }, body });
+  try {
+    assert.equal((await hook(so, ev("v2.money_management.outbound_payment.returned", "obp_test1"))).status, 404, "no webhook without a signing secret");
+    assert.equal((await hook(sw, ev("v2.money_management.outbound_payment.returned", "obp_test1"), "t=1,v1=bad")).status, 400, "unsigned = refused");
+    // Forged body claims "returned" but Stripe still says processing: nothing changes (we re-read Stripe).
+    assert.deepEqual(await (await hook(sw, ev("v2.money_management.outbound_payment.returned", "obp_test1"))).json(), { ok: true, handled: false, reason: "ignored_status" });
+    fake.setPayment("obp_test1", "posted");
+    await hook(sw, ev("v2.money_management.outbound_payment.posted", "obp_test1"));
+    await hook(sw, ev("v2.money_management.outbound_payment.posted", "obp_test1"));
+    assert.equal((await w.store.list("events", { action: "payout.posted" })).length, 1, "posted logged once");
+    assert.equal((await w.store.list("payouts", { id: p.id }))[0].status, "sent");
+
+    // The bank sends it back: payout returns to Requested with the reason, a fresh clock, staff alerted, member told.
+    w.t.now = new Date("2026-11-23T15:00:00Z");
+    fake.setPayment("obp_test1", "returned", "account_closed");
+    const r1 = await (await hook(sw, ev("v2.money_management.outbound_payment.returned", "obp_test1"))).json();
+    assert.deepEqual([r1.handled, r1.reopened], [true, true]);
+    const r2 = await (await hook(sw, ev("v2.money_management.outbound_payment.returned", "obp_test1"))).json();
+    assert.equal(r2.handled, false, "Stripe re-delivering the same event changes nothing");
+    let [back] = await w.store.list("payouts", { id: p.id });
+    assert.deepEqual([back.status, back.return_count, back.sent_at, new Date(back.due_by).toISOString(), /account closed/.test(back.last_error)], ["queued", 1, null, "2026-11-25T15:00:00.000Z", true]);
+    assert.deepEqual([alertsSent.length, alertsSent[0].amountCents, /account closed/.test(alertsSent[0].reason)], [1, 24691, true], "staff alerted once");
+    const mh = await s2.designerHome(await dana());
+    const mj = mh.jobs.find((j) => j.id === r.id);
+    assert.deepEqual([mj.stage, /bank sent this payout back/.test(mj.payout_note), mh.totals.on_the_way_cents, mh.totals.paid_cents], ["on_the_way", true, 24691, 0], "member sees it's on the way again, and why");
+
+    // Change bank account: Stripe's update page, then "pending" until Stripe re-checks; Send uses a NEW key.
+    const upd = await s2.startPayoutSetup(await dana(), { update: true });
+    assert.ok(upd.url, "member goes to Stripe to change their bank");
+    assert.equal(fake.calls.filter((c) => c.path === "/v2/core/account_links").at(-1).body.use_case.type, "account_update");
+    assert.equal(fake.accounts.size, 1, "a bank change reuses the same Stripe recipient");
+    assert.equal((await s2.designerHome(await dana())).member.payout_status, "ready", "bank still active at Stripe -> ready again on next load");
+    [back] = await w.store.list("payouts", { id: p.id });
+    await s2.sendPayout(staff, p.id, { row_version: back.row_version });
+    const resend = fake.calls.filter((c) => c.path === "/v2/money_management/outbound_payments").at(-1);
+    assert.equal(resend.headers["Idempotency-Key"], `esf-payout-${p.id}-r1`, "a re-send after a return is a NEW payment, not a replay of the returned one");
+    const [again] = await w.store.list("payouts", { id: p.id });
+    assert.deepEqual([again.status, again.provider_ref, again.last_error, again.return_count], ["sent", "obp_test2", null, 1]);
+    const final = await s2.designerHome(await dana());
+    const pj = final.jobs.find((j) => j.id === r.id);
+    assert.deepEqual([pj.stage, pj.paid_at != null, pj.reward_cents, pj.invoice_total_cents, pj.payout_note], ["paid", true, 24691, 1234567, null], "Paid list has date, invoice and reward");
+    assert.deepEqual(await (await hook(sw, ev("v2.money_management.outbound_payment.returned", "obp_not_ours"))).json(), { ok: true, handled: false, reason: "unknown_payment" }, "other Stripe payments are ignored without calling Stripe");
+    const reads = fake.calls.filter((c) => c.path.endsWith("/obp_not_ours")).length;
+    assert.equal(reads, 0);
+    fake.setMode({ status: 503, code: "api_error" });
+    fake.setPayment("obp_test2", "returned", "x");
+    assert.equal((await hook(sw, ev("v2.money_management.outbound_payment.returned", "obp_test2"))).status, 500, "Stripe unreachable -> 500 so Stripe retries later");
+    fake.setMode(null);
+    assert.equal((await w.store.list("payouts", { id: p.id }))[0].status, "sent", "nothing changed while Stripe couldn't confirm");
+  } finally {
+    sw.close(); so.close();
+  }
+  ok("Stripe: signed webhooks re-read Stripe; a returned payout goes back to Requested with the reason (once), staff alerted, member told, re-sent under a new key; members can change their bank; key picks sandbox/live; one recipient per member; Stripe-hosted bank setup, ready only once ACH is active; one payment per payout via Idempotency-Key; errors go back to the queue with a reason; staff see mode + balance");
 }
 console.log("\nall ESF Rewards tests passed");

@@ -193,6 +193,8 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       estimated_reward_cents: invoiced ? rewardCents(Number(r.invoice_total_cents), rate) : null,
       payout_due_by: payout && payout.status !== "sent" ? payout.due_by : null,
       paid_at: payout?.status === "sent" ? payout.sent_at : null,
+      // A payout the bank sent back is "on the way" again; tell the member why it's taking longer.
+      payout_note: payout && payout.status !== "sent" && Number(payout.return_count ?? 0) > 0 ? "Your bank sent this payout back. Check your bank account below (Change bank account); ESF will send it again." : null,
       row_version: r.row_version
     };
   }
@@ -248,17 +250,19 @@ export function createDealerPortalService({ store, payouts = null, logins = null
   }
 
   /** Payout setup happens on the payout provider's own pages (bank + tax details never touch ESF). */
-  async function startPayoutSetup(ctx) {
+  async function startPayoutSetup(ctx, body) {
     if (!payouts) throw new DealerPortalError(503, "payouts_not_connected", "Payout setup isn't available yet.");
+    // "Change bank account": only for a member who already finished setup with a provider that supports it.
+    const update = body?.update === true && Boolean(ctx.member.payout_account_ref) && typeof payouts.checkReady === "function";
     let link;
     try {
-      link = await payouts.onboardingLink({ memberId: ctx.member.id, email: ctx.member.email, name: ctx.member.full_name, existingRef: ctx.member.payout_account_ref ?? null });
+      link = await payouts.onboardingLink({ memberId: ctx.member.id, email: ctx.member.email, name: ctx.member.full_name, existingRef: ctx.member.payout_account_ref ?? null, update });
     } catch (e) {
       console.error(`[dealer-portal] payout setup: ${e?.message ?? e}`);
       throw new DealerPortalError(502, "payout_setup_failed", "Payout setup isn't available right now. Try again in a few minutes.");
     }
     await store.update("members", { id: ctx.member.id }, { payout_status: link.ready ? "ready" : "pending", payout_account_ref: link.accountRef ?? ctx.member.payout_account_ref ?? null, payout_method_label: link.label ?? ctx.member.payout_method_label ?? null });
-    await log(ctx.member.organization_id, ctx.actor, "member.payout_setup", "member", ctx.member.id, { ready: Boolean(link.ready) });
+    await log(ctx.member.organization_id, ctx.actor, update ? "member.payout_update" : "member.payout_setup", "member", ctx.member.id, { ready: Boolean(link.ready) });
     return { url: link.url ?? null };
   }
 
@@ -734,6 +738,44 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     return payout;
   }
 
+  /** One provider idempotency key per send attempt: the same key on retries, a NEW one after the bank sent it back. */
+  const payoutKey = (p) => (Number(p.return_count ?? 0) > 0 ? `esf-payout-${p.id}-r${Number(p.return_count)}` : `esf-payout-${p.id}`);
+
+  /**
+   * The provider says a payment changed after ESF sent it (Stripe webhook, already verified and re-read from Stripe).
+   * posted = money left (logged once). failed / returned / canceled = it didn't arrive: the payout goes back to
+   * "Requested" with the reason and a fresh 48-hour clock, staff are alerted, and the member sees why.
+   * Unknown payments and repeats are ignored, so Stripe can safely deliver an event more than once.
+   * @param {{ paymentId: string, read: () => Promise<{ status: string, problem?: string|null }> }} u
+   *   read: fetches the payment's CURRENT state from the provider (only called for ESF Rewards payments).
+   */
+  async function paymentUpdate({ paymentId, read }) {
+    const [p] = await store.list("payouts", { provider_ref: String(paymentId) });
+    if (!p) return { handled: false, reason: "unknown_payment" }; // not an ESF Rewards payout: ignore
+    const { status, problem = null } = await read();
+    if (status === "posted") {
+      const seen = await store.list("events", { entity_id: p.id, action: "payout.posted" });
+      if (!seen.some((e) => e.detail?.provider_ref === paymentId)) await log(p.organization_id, { kind: "public", userId: null }, "payout.posted", "payout", p.id, { provider_ref: paymentId });
+      return { handled: true };
+    }
+    if (!["failed", "returned", "canceled"].includes(status)) return { handled: false, reason: "ignored_status" };
+    if (p.status !== "sent") return { handled: false, reason: "not_sent" }; // already reopened (repeat delivery)
+    const reason = String(problem || `Stripe marked this payout ${status}. Send it again when ready.`).slice(0, 300);
+    const program = await openProgram(p.organization_id);
+    const due = new Date(now().getTime() + programSettings(program).payout_sla_hours * 3_600_000).toISOString();
+    const [back] = await store.update("payouts", { id: p.id, status: "sent", provider_ref: String(paymentId) }, {
+      status: "queued", sent_at: null, sent_by: null, due_by: due, last_error: reason, return_count: Number(p.return_count ?? 0) + 1
+    });
+    if (!back) return { handled: false, reason: "changed" };
+    await log(p.organization_id, { kind: "public", userId: null }, "payout.returned", "payout", p.id, { provider_ref: paymentId, status, amount_cents: Number(p.amount_cents) });
+    if (alerts?.payoutReturned) {
+      const [m] = await store.list("members", { id: p.member_id });
+      const [job] = await store.list("jobs", { id: p.job_id });
+      await alertLogged(p.organization_id, { kind: "public", userId: null }, "payout", p.id, alerts.payoutReturned({ memberName: m?.full_name ?? "A member", jobName: job?.job_name ?? "", amountCents: Number(p.amount_cents), reason }));
+    }
+    return { handled: true, reopened: true };
+  }
+
   /** Finance sends one requested reward through the payout provider (Stripe: next-day ACH to the member's bank). */
   async function sendPayout(ctx, id, body) {
     const p = await one("payouts", { id, organization_id: ctx.organizationId }, "Payout");
@@ -746,7 +788,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     await cas("payouts", { id: p.id, status: "queued", row_version: Number(body?.row_version) }, { status: "sending" });
     let result;
     try {
-      result = await payouts.send({ idempotencyKey: `esf-payout-${p.id}`, accountRef: m.payout_account_ref, amountCents: Number(p.amount_cents), description: "ESF Rewards" });
+      result = await payouts.send({ idempotencyKey: payoutKey(p), accountRef: m.payout_account_ref, amountCents: Number(p.amount_cents), description: "ESF Rewards" });
     } catch (e) {
       await store.update("payouts", { id: p.id, status: "sending" }, { status: "queued", last_error: String(e?.userMessage ?? e?.message ?? e).slice(0, 300) });
       throw new DealerPortalError(502, "payout_failed", e?.userMessage ?? "The payout service didn't confirm this payout. Try again. It can't be paid twice.");
@@ -758,6 +800,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
   return {
     publicHome, apply,
     resolveMember, designerHome, acceptTerms, startPayoutSetup, submitJob, setQuoteRef, withdrawJob, requestPayout,
+    paymentUpdate,
     adminOverview, saveSettings, setProgramStatus, addMember, declineApplication, editApplication, updateMember, updateAccount, editJob, reviewJob, sendInvoice, reconcileJob, sendPayout
   };
 }

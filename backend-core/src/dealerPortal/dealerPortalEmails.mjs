@@ -309,10 +309,10 @@ export function parseAlertRecipients(raw) {
  */
 export function buildStaffAlertEmail(a) {
   const base = String(a.adminUrl || "").replace(/\/+$/, "");
-  const label = a.kind === "signup" ? "New sign-up" : "New job";
+  const label = a.kind === "signup" ? "New sign-up" : a.kind === "payout_returned" ? "Payout came back" : "New job";
   const subject = `ESF Rewards: ${label.toLowerCase()} · ${oneLine(a.headline)}`;
   const rows = a.rows.filter(([, v]) => v != null && String(v).trim() !== "");
-  const action = a.kind === "signup" ? "Approve or decline it in your Queue." : "Approve or decline it in your Queue.";
+  const action = a.kind === "payout_returned" ? "It's back under Payouts > Requested. Check the reason, then send it again." : "Approve or decline it in your Queue.";
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><title>${esc(subject)}</title></head>
@@ -343,7 +343,7 @@ export function buildStaffAlertEmail(a) {
           <td style="padding:20px 28px 26px 28px;">
             <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
               <td align="center" bgcolor="${RED}" style="border-radius:10px;background:${RED};">
-                <a href="${esc(base)}" style="display:inline-block;padding:13px 26px;font-family:${BODY};font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:10px;">Open the Queue</a>
+                <a href="${esc(base)}" style="display:inline-block;padding:13px 26px;font-family:${BODY};font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:10px;">${a.kind === "payout_returned" ? "Open Payouts" : "Open the Queue"}</a>
               </td>
             </tr></table>
             <div style="font-family:${BODY};font-size:12px;line-height:18px;color:${MUTED};padding-top:14px;">${action} You get this because you're on the ESF Rewards alert list.</div>
@@ -395,6 +395,17 @@ export function createStaffAlertNotifier({ adminUrl, to, send = sendEstimateEmai
         headline: `${j.jobName} · ${j.memberName}`,
         note: j.duplicate ? "Possible duplicate: another member already submitted this customer or quote #." : null,
         rows: [["Job", j.jobName], ["Customer", j.customerName], ["Member", j.memberName], ["Company", j.company], ["Location", j.location], ["Type", j.path === "sale" ? "Sale" : "Referral"], ["Quote #", j.quoteRef]]
+      }));
+    },
+    /** A sent payout came back (bank return, failure, cancel). @param {{ memberName: string, jobName?: string, amountCents: number, reason: string }} p */
+    payoutReturned(p) {
+      const amount = `$${(Number(p.amountCents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      return deliver(buildStaffAlertEmail({
+        kind: "payout_returned",
+        adminUrl,
+        headline: `${amount} to ${p.memberName}`,
+        note: p.reason,
+        rows: [["Member", p.memberName], ["Job", p.jobName], ["Amount", amount]]
       }));
     }
   };

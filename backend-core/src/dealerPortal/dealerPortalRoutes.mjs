@@ -16,7 +16,7 @@ import { createDealerPortalService, DealerPortalError } from "./dealerPortalServ
 import { createSupabaseStore } from "./dealerPortalStores.mjs";
 import { STAFF_ALERTS_FLAG, STAFF_ALERT_EMAILS_ENV, WELCOME_EMAIL_FLAG, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired } from "./dealerPortalLogins.mjs";
-import { createStripePayouts } from "./dealerPortalStripePayouts.mjs";
+import { createStripePayouts, paymentProblem, verifyStripeSignature } from "./dealerPortalStripePayouts.mjs";
 
 /** Verified token -> identity. Read-only: never creates or edits a profile. */
 export function createSupabaseDesignerIdentity(getSupabase) {
@@ -53,7 +53,7 @@ export function createStaffGuards({ requireAuth, requireHeadAccess }) {
   ];
 }
 
-export function attachDealerPortalRoutes(app, { service, designerIdentity, staffGuards, publicOrgId = null }) {
+export function attachDealerPortalRoutes(app, { service, designerIdentity, staffGuards, publicOrgId = null, payoutWebhook = null }) {
   const json = express.json({ limit: "64kb" });
   const wrap = (fn) => async (req, res) => {
     res.set("Cache-Control", "no-store");
@@ -83,11 +83,44 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
   app.post(`${D}/apply`, json, wrap(async (req) => (await service.apply(publicOrg(req), req.body), {})));
   app.get(`${D}/me`, designer(async () => {}));
   app.post(`${D}/terms`, json, designer((c, r) => service.acceptTerms(c, r.body)));
-  app.post(`${D}/payout-setup`, wrap(async (req) => service.startPayoutSetup(await service.resolveMember(await designerIdentity(req)))));
+  app.post(`${D}/payout-setup`, json, wrap(async (req) => service.startPayoutSetup(await service.resolveMember(await designerIdentity(req)), req.body)));
   app.post(`${D}/jobs`, json, designer((c, r) => service.submitJob(c, r.body)));
   app.post(`${D}/jobs/:id/quote`, json, designer((c, r) => service.setQuoteRef(c, r.params.id, r.body)));
   app.post(`${D}/jobs/:id/withdraw`, designer((c, r) => service.withdrawJob(c, r.params.id)));
   app.post(`${D}/payout-request`, designer((c) => service.requestPayout(c)));
+
+  // Stripe tells us when a sent payment posts, fails, is returned or canceled. Only registered when a signing secret
+  // and a provider that can re-read payments are both set. The body is only trusted for "which payment"; its status
+  // is re-read from Stripe with our own key.
+  if (payoutWebhook?.secret && typeof payoutWebhook.payouts?.getPayment === "function") {
+    const { secret, payouts, verify, problemOf } = payoutWebhook;
+    app.post(`${D}/stripe-webhook`, express.raw({ type: "*/*", limit: "256kb" }), async (req, res) => {
+      res.set("Cache-Control", "no-store");
+      if (!verify(req.body, req.headers["stripe-signature"], secret)) return res.status(400).json({ ok: false, error: "bad signature" });
+      let event;
+      try {
+        event = JSON.parse(Buffer.isBuffer(req.body) ? req.body.toString("utf8") : String(req.body ?? ""));
+      } catch {
+        return res.status(400).json({ ok: false, error: "bad json" });
+      }
+      const type = String(event?.type ?? "");
+      const paymentId = String(event?.related_object?.id ?? "");
+      if (!type.startsWith("v2.money_management.outbound_payment.") || !paymentId.startsWith("obp_")) return res.json({ ok: true, ignored: true });
+      try {
+        const out = await service.paymentUpdate({
+          paymentId,
+          read: async () => {
+            const payment = await payouts.getPayment(paymentId);
+            return { status: String(payment.status ?? ""), problem: problemOf(payment) };
+          }
+        });
+        res.json({ ok: true, ...out });
+      } catch (e) {
+        console.error("[dealer-portal] stripe webhook", e?.message ?? e);
+        res.status(500).json({ ok: false }); // Stripe retries later
+      }
+    });
+  }
 
   const A = "/api/dealer-rewards-admin";
   const staff = (fn) => [...staffGuards, json, wrap(async (req) => {
@@ -136,9 +169,10 @@ export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireA
   const memberAppUrl = String(env.HEAD_URL_ESF_REWARDS_MEMBER ?? "").trim();
   const staffAppUrl = String(env.HEAD_URL_ESF_REWARDS ?? "").trim();
   const alertTo = parseAlertRecipients(env[STAFF_ALERT_EMAILS_ENV]);
+  const payouts = payoutsFromEnv(env, { appUrl: memberAppUrl });
   const service = createDealerPortalService({
     store: createSupabaseStore(getSupabase),
-    payouts: payoutsFromEnv(env, { appUrl: memberAppUrl }),
+    payouts,
     logins: createSupabaseMemberLogins(getSupabase),
     // Member emails ("You're approved", "Job approved", "Reward ready"): off unless the flag is on and the member app URL is known (the email links to it).
     notify: String(env[WELCOME_EMAIL_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(memberAppUrl) ? createWelcomeEmailNotifier({ appUrl: memberAppUrl }) : null,
@@ -150,7 +184,9 @@ export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireA
     designerIdentity: createSupabaseDesignerIdentity(getSupabase),
     staffGuards: createStaffGuards({ requireAuth, requireHeadAccess: (slug) => requireHeadAccess(slug, { getSupabase }) }),
     // Signed-out pages only work once an org is named explicitly; unset = public routes 404.
-    publicOrgId: String(env.DEALER_PORTAL_PUBLIC_ORGANIZATION_ID ?? "").trim() || null
+    publicOrgId: String(env.DEALER_PORTAL_PUBLIC_ORGANIZATION_ID ?? "").trim() || null,
+    // Stripe payment updates: off until STRIPE_WEBHOOK_SECRET (the endpoint's whsec_... signing secret) is set.
+    payoutWebhook: { secret: String(env.STRIPE_WEBHOOK_SECRET ?? "").trim() || null, payouts, verify: verifyStripeSignature, problemOf: paymentProblem }
   });
   return true;
 }
