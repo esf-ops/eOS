@@ -57,7 +57,7 @@ export function SubmitJobPage({ home, run, go }: { home: PortalHome; run: Run; g
         <label>ESF quote or invoice # <span className="portal-optional">optional, add it later if you don't have it yet</span><input name="quote_ref" maxLength={40} placeholder="e.g. 50114" autoComplete="off" /></label>
         {error ? <p className="portal-error" role="alert">{error}</p> : null}
         <button className="kiosk-btn kiosk-btn--primary portal-wide" disabled={busy}>{busy ? "Submitting…" : "Submit job"}</button>
-        <p className="portal-muted portal-fine">The first member to submit a customer gets credit. You earn {rateText(p.rate_bps)} of the final invoice total, including sales tax, once the job is installed and the invoice is paid in full.</p>
+        <p className="portal-muted portal-fine">The first member to submit a customer gets credit. You earn {rateText(p.rate_bps)} of the final paid invoice once the job is installed and paid in full.</p>
       </form>
     </PortalPage>
   );

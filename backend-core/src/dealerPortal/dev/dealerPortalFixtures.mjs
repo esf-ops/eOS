@@ -23,16 +23,16 @@ export const PROGRAM = {
     { headline: "New for 2027: the Elite 100", body: "Twenty new colors are in the showroom now. Bring your clients by any location." },
     { headline: "Demo Sink Co. undermount sale", body: "Sample sponsored placement. Not a real offer.", sponsor: "Demo Sink Co." }
   ],
-  terms_version: "draft-4",
+  terms_version: "draft-5",
   terms_text:
-    "DRAFT FOR REVIEW. NOT APPROVED BY COUNSEL.\n\nSubmit each job you send to ESF with a job name, the customer's name, the ESF location, and whether it's a referral or a sale. Add the ESF quote or invoice number when you have it. The first member to submit a customer gets credit, and ESF reviews every job.\n\nYou earn 2% of the final invoice total, including sales tax and any changes after the quote, once the job is installed and the invoice is paid in full. Then request your payout any time; ESF aims to send it within 48 hours through Stripe, which collects your bank and tax details directly. ESF never stores them. Rewards are paid to you personally, never to a business.\n\nRewards are taxable income, and a Form 1099 will be issued when required. ESF may change or end the program at any time."
+    "DRAFT FOR REVIEW. NOT APPROVED BY COUNSEL.\n\nSubmit each job you send to ESF with a job name, the customer's name, the ESF location, and whether it's a referral or a sale. Add the ESF quote or invoice number when you have it. The first member to submit a customer gets credit, and ESF reviews every job.\n\nYou earn 2% of the final paid invoice, including any changes after the quote, once the job is installed and paid in full. Then request your payout any time; ESF aims to send it within 48 hours through its payout partner, which collects your payment and tax details directly. ESF never stores them. Rewards are paid to you personally, never to a business.\n\nRewards are taxable income, and a Form 1099 will be issued when required. ESF may change or end the program at any time."
 };
 
-/** FAKE payouts provider (stands in for Stripe Connect). Moves no money. */
+/** FAKE payouts provider (stands in for the real payout provider). Moves no money. */
 export function createDemoPayouts() {
   return {
     async onboardingLink({ memberId }) {
-      return { ready: true, accountRef: `acct_demo_${String(memberId).slice(0, 8)}`, label: "Bank account ending 0000 (Stripe demo)", url: null };
+      return { ready: true, accountRef: `acct_demo_${String(memberId).slice(0, 8)}`, label: "Bank account ending 0000 (demo)", url: null };
     },
     async send() {
       return { ref: `tr_demo_${globalThis.crypto.randomUUID().slice(0, 12)}` };

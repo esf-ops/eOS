@@ -100,7 +100,7 @@ export function App() {
     const run = async (path: string, method: string, body?: unknown) => setHome(await portalApi(token, path, method, body));
     const startPayouts = async () => {
       const res = await portalApi(token, "/payout-setup", "POST") as unknown as { url?: string | null };
-      if (res?.url) window.location.href = res.url; // real Stripe onboarding page
+      if (res?.url) window.location.href = res.url; // the payout provider's own setup page
       else setHome(await portalApi(token, "/me"));
     };
     page =

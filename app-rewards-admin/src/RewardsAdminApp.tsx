@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import EliteosTopbar from "../../shared/eliteos-ui/EliteosTopbar";
-import { api, day, DEMO_TOKEN, supabase, usd, type Overview, type Row } from "./lib";
+import EliteosTopbar, { type EliteosTopbarMenuItem } from "../../shared/eliteos-ui/EliteosTopbar";
+import { api, day, DEMO_TOKEN, ESF_LOGO_URL, homeUrl, initialsFor, nameFromEmail, staffMe, supabase, usd, type Overview, type Row, type StaffMe } from "./lib";
+
+const REFRESH_MS = 60_000;
 
 const TABS = ["Queue", "Reconcile", "Payouts", "Members", "Settings"] as const;
 type Tab = (typeof TABS)[number];
@@ -16,7 +18,7 @@ const LABELS: Record<string, string> = {
   submitted: "New", approved: "Approved", payable: "Reconciled", declined: "Declined", withdrawn: "Withdrawn",
   available: "Ready, not requested", queued: "Requested", sending: "Sending", sent: "Paid", new: "New",
   invited: "Approved, not signed in", enrolling: "Setting up", active: "Active", suspended: "Suspended", closed: "Closed",
-  not_started: "Stripe not set up", pending: "Stripe checking", ready: "Stripe ready", draft: "Draft", paused: "Paused", ended: "Ended",
+  not_started: "Payouts not set up", pending: "Payout setup checking", ready: "Payouts ready", draft: "Draft", paused: "Paused", ended: "Ended",
 };
 const Pill = ({ s }: { s: string }) => <span className="pill" data-s={s}>{LABELS[s] ?? s}</span>;
 const Empty = ({ children }: { children: ReactNode }) => <p className="muted">{children}</p>;
@@ -196,7 +198,7 @@ function ReconcileCard({ r, act, rate }: { r: Row; act: Act; rate: number }) {
         void act(`/jobs/${r.id}/reconcile`, "POST", { row_version: r.row_version, invoice_number: b.invoice_number, invoice_total: amount, note: b.note || undefined, verified_paid: b.verified_paid === "on" }, "Reconciled. The member can request their payout.");
       }}>
         <label>Final invoice #<input name="invoice_number" required maxLength={40} defaultValue={r.quote_ref ?? ""} /></label>
-        <label>Final invoice total (incl. tax)<input required inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+        <label>Final paid invoice total<input required inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
         <p className="reward">Reward {cents > 0 ? usd(Math.floor((cents * rate + 5000) / 10000)) : "–"}</p>
         <label className="grow">Note (optional)<input name="note" maxLength={500} placeholder="e.g. change order added a backsplash" /></label>
         <label className="check"><input type="checkbox" name="verified_paid" required />Installed and paid in full</label>
@@ -212,13 +214,13 @@ function Reconcile({ o, act }: Props) {
   return (
     <>
       <div className="toolbar"><CompanyFilter o={o} value={f.company} onChange={f.setCompany} /></div>
-      <p className="note">Once a job is installed and the invoice is paid in full, enter the final invoice # and total (including tax). The reward is {pct(o.rate_bps)} of that total.</p>
+      <p className="note">Once a job is installed and the invoice is paid in full, enter the final invoice # and the paid total. The reward is {pct(o.rate_bps)} of that total.</p>
       {list.length ? list.map((r: Row) => <ReconcileCard key={`${r.id}${r.row_version}`} r={r} act={act} rate={o.rate_bps} />) : <Empty>{f.company ? "Nothing to reconcile for this company." : "Nothing to reconcile."}</Empty>}
     </>
   );
 }
 
-// ── Payouts: finance sends requested rewards through Stripe Connect ─────────
+// ── Payouts: finance sends requested rewards through the payout provider ─────────
 
 function Countdown({ due, now }: { due: string; now: string }) {
   const h = Math.round((Date.parse(due) - Date.parse(now)) / 3_600_000);
@@ -236,7 +238,7 @@ function Payouts({ o, act }: Props) {
   return (
     <>
       <div className="toolbar"><CompanyFilter o={o} value={f.company} onChange={f.setCompany} /></div>
-      <p className="note">Members request a payout whenever they like. Send each request within {o.settings.payout_sla_hours} hours. Bank and tax details stay with Stripe.{o.payouts_connected ? "" : " Stripe isn't connected yet, so nothing can be sent."}</p>
+      <p className="note">Members request a payout whenever they like. Send each request within {o.settings.payout_sla_hours} hours. Bank and tax details stay with the payout partner, never ESF.{o.payouts_connected ? "" : " Payouts aren't connected yet, so nothing can be sent."}</p>
       <h2>Requested</h2>
       {requested.length ? requested.map((p: Row) => (
         <article className="card" key={`${p.id}${p.row_version}`}>
@@ -245,16 +247,16 @@ function Payouts({ o, act }: Props) {
             <span className="amount">{p.due_by ? <Countdown due={p.due_by} now={o.now} /> : null} <Pill s={p.status} /></span>
           </header>
           {p.last_error ? <p className="error">Last try failed: {p.last_error}</p> : null}
-          {!p.payout_ready ? <p className="muted">This member hasn't finished Stripe setup.</p> : null}
+          {!p.payout_ready ? <p className="muted">This member hasn't finished payout setup.</p> : null}
           <div className="row">
-            <button className="btn" disabled={!o.payouts_connected || !p.payout_ready} onClick={() => void act(`/payouts/${p.id}/send`, "POST", { row_version: p.row_version }, "Sent through Stripe.")}>Send {usd(p.amount_cents)} via Stripe</button>
+            <button className="btn" disabled={!o.payouts_connected || !p.payout_ready} onClick={() => void act(`/payouts/${p.id}/send`, "POST", { row_version: p.row_version }, "Sent.")}>Send {usd(p.amount_cents)}</button>
           </div>
         </article>
       )) : <Empty>No payout requests right now.</Empty>}
       <h2>Ready, not requested yet</h2>
-      {waiting.length ? <div className="table"><table><thead><tr><th>Member</th>{waitCol.th}<th>Job</th><th>Invoice</th><th className="num">Amount</th><th>Stripe</th></tr></thead><tbody>{waitCol.sort(waiting).map((p: Row) => <tr key={p.id}><td>{p.member_name}</td>{waitCol.td(p)}<td>{p.job_name}</td><td>{p.invoice_number}</td><td className="num">{usd(p.amount_cents)}</td><td><Pill s={p.payout_ready ? "ready" : "not_started"} /></td></tr>)}</tbody></table></div> : <Empty>Nothing waiting on a request.</Empty>}
+      {waiting.length ? <div className="table"><table><thead><tr><th>Member</th>{waitCol.th}<th>Job</th><th>Invoice</th><th className="num">Amount</th><th>Payout setup</th></tr></thead><tbody>{waitCol.sort(waiting).map((p: Row) => <tr key={p.id}><td>{p.member_name}</td>{waitCol.td(p)}<td>{p.job_name}</td><td>{p.invoice_number}</td><td className="num">{usd(p.amount_cents)}</td><td><Pill s={p.payout_ready ? "ready" : "not_started"} /></td></tr>)}</tbody></table></div> : <Empty>Nothing waiting on a request.</Empty>}
       <h2>Paid</h2>
-      {sent.length ? <div className="table"><table><thead><tr><th>Sent</th><th>Member</th>{sentCol.th}<th>Job</th><th className="num">Amount</th><th>Stripe reference</th></tr></thead><tbody>{sentCol.sort(sent).map((p: Row) => <tr key={p.id}><td>{stamp(p.sent_at)}</td><td>{p.member_name}</td>{sentCol.td(p)}<td>{p.job_name}</td><td className="num">{usd(p.amount_cents)}</td><td className="mono">{p.provider_ref}</td></tr>)}</tbody></table></div> : <Empty>Nothing sent yet.</Empty>}
+      {sent.length ? <div className="table"><table><thead><tr><th>Sent</th><th>Member</th>{sentCol.th}<th>Job</th><th className="num">Amount</th><th>Payout reference</th></tr></thead><tbody>{sentCol.sort(sent).map((p: Row) => <tr key={p.id}><td>{stamp(p.sent_at)}</td><td>{p.member_name}</td>{sentCol.td(p)}<td>{p.job_name}</td><td className="num">{usd(p.amount_cents)}</td><td className="mono">{p.provider_ref}</td></tr>)}</tbody></table></div> : <Empty>Nothing sent yet.</Empty>}
     </>
   );
 }
@@ -423,7 +425,7 @@ function Members({ o, act }: Props) {
             <tr key={m.id} tabIndex={0} onClick={() => setOpenId(m.id)} onKeyDown={(e) => { if (e.key === "Enter") setOpenId(m.id); }}>
               <td><strong>{m.full_name}</strong>{m.role ? <div className="muted small">{m.role}</div> : null}</td>
               <td>{m.account_name ?? "–"}</td>
-              <td><Pill s={m.status} />{m.payout_status !== "ready" ? <div className="muted small">Stripe not set up</div> : null}</td>
+              <td><Pill s={m.status} />{m.payout_status !== "ready" ? <div className="muted small">Payouts not set up</div> : null}</td>
               <td className="num">{s.open}</td>
               <td className="num strong">{money(s.ready)}</td>
               <td className="num">{money(s.paidYear)}</td>
@@ -433,7 +435,7 @@ function Members({ o, act }: Props) {
           ))}</tbody>
         </table></div>
       ) : <Empty>{q || company ? "No members match." : "No members yet."}</Empty>}
-      <p className="muted small">Click a member to see every job. Download CSV gives one row per job (member, company, status, invoice, reward, payout dates) for spreadsheets. Members set up their own Stripe payouts; ESF never sees bank or tax details.</p>
+      <p className="muted small">Click a member to see every job. Download CSV gives one row per job (member, company, status, invoice, reward, payout dates) for spreadsheets. Members set up their own payouts with ESF's payout partner; ESF never sees bank or tax details.</p>
     </>
   );
 }
@@ -443,7 +445,7 @@ function Members({ o, act }: Props) {
 function Settings({ o, act }: Props) {
   const p = o.program;
   const st = o.settings;
-  const [banners, setBanners] = useState<any[]>(st.banners.length ? st.banners : [{ headline: "", body: "", sponsor: "" }]);
+  const [banners, setBanners] = useState<BannerDraft[]>(st.banners.map((b) => ({ headline: b.headline, body: b.body ?? "", sponsor: b.sponsor ?? "", ad: Boolean(b.sponsor), active: b.active !== false })));
   const status = (s: string, ok: string) => () => void act("/program/status", "POST", { status: s }, ok);
   return (
     <form className="card form" key={p?.row_version} onSubmit={(e) => {
@@ -452,7 +454,7 @@ function Settings({ o, act }: Props) {
         name: b.name,
         payout_sla_hours: Number(b.payout_sla_hours),
         locations: b.locations.split("\n"),
-        banners: banners.filter((x) => x.headline.trim()),
+        banners: banners.filter((x) => x.headline.trim()).map((x) => ({ headline: x.headline, body: x.body, sponsor: x.ad ? x.sponsor : "", active: x.active })),
         terms_version: b.terms_version,
         terms_text: b.terms_text,
         row_version: p?.row_version,
@@ -462,23 +464,13 @@ function Settings({ o, act }: Props) {
         <h3>Program</h3>
         {p ? <span><Pill s={p.status} /> {p.status === "active" ? <button type="button" className="btn ghost" onClick={status("paused", "Program paused.")}>Pause</button> : <button type="button" className="btn ghost" onClick={status("active", "Program on.")}>{p.status === "draft" ? "Turn on" : "Resume"}</button>}</span> : null}
       </header>
-      <p className="muted">Reward: {pct(o.rate_bps)} of the final invoice total, including sales tax. Fixed for now.</p>
+      <p className="muted">Reward: {pct(o.rate_bps)} of the final paid invoice. Fixed for now.</p>
       <div className="row">
         <label className="grow">Name<input name="name" required defaultValue={p?.name ?? "ESF Rewards"} /></label>
         <label>Payout target (hours)<input name="payout_sla_hours" type="number" min={1} max={720} required defaultValue={st.payout_sla_hours} /></label>
       </div>
       <label>ESF locations, one per line<textarea name="locations" rows={4} required defaultValue={st.locations.join("\n")} /></label>
-      <h3>Banners (member pages)</h3>
-      <p className="muted">ESF announcements or paid vendor ads. A sponsor name always shows a "Sponsored" label.</p>
-      {banners.map((x, i) => (
-        <div className="row banner-row" key={i}>
-          <label className="grow">Headline<input value={x.headline} maxLength={80} onChange={(e) => setBanners((bs) => bs.map((y, j) => (j === i ? { ...y, headline: e.target.value } : y)))} /></label>
-          <label className="grow">Text<input value={x.body ?? ""} maxLength={160} onChange={(e) => setBanners((bs) => bs.map((y, j) => (j === i ? { ...y, body: e.target.value } : y)))} /></label>
-          <label>Sponsor (paid)<input value={x.sponsor ?? ""} maxLength={80} onChange={(e) => setBanners((bs) => bs.map((y, j) => (j === i ? { ...y, sponsor: e.target.value } : y)))} /></label>
-          <button type="button" className="btn ghost" onClick={() => setBanners((bs) => bs.filter((_, j) => j !== i))}>Remove</button>
-        </div>
-      ))}
-      {banners.length < 8 ? <div className="row"><button type="button" className="btn ghost" onClick={() => setBanners((bs) => [...bs, { headline: "", body: "", sponsor: "" }])}>Add banner</button></div> : null}
+      <BannerEditor banners={banners} setBanners={setBanners} />
       <h3>Terms</h3>
       <p className="muted">Members accept these when they sign up. Changing the text needs a new version.</p>
       <label>Terms version<input name="terms_version" required defaultValue={p?.terms_version ?? "draft-1"} /></label>
@@ -488,18 +480,81 @@ function Settings({ o, act }: Props) {
   );
 }
 
+// ── Banners: what members see at the top of their rewards page ───────────────
+
+type BannerDraft = { headline: string; body: string; sponsor: string; ad: boolean; active: boolean };
+const MAX_BANNERS = 8;
+
+function BannerEditor({ banners, setBanners }: { banners: BannerDraft[]; setBanners: (f: (b: BannerDraft[]) => BannerDraft[]) => void }) {
+  const set = (i: number, patch: Partial<BannerDraft>) => setBanners((bs) => bs.map((b, j) => (j === i ? { ...b, ...patch } : b)));
+  const move = (i: number, d: -1 | 1) => setBanners((bs) => { const n = [...bs]; [n[i], n[i + d]] = [n[i + d], n[i]]; return n; });
+  const add = (ad: boolean) => setBanners((bs) => [...bs, { headline: "", body: "", sponsor: "", ad, active: true }]);
+  const live = banners.filter((b) => b.active && b.headline.trim()).length;
+  return (
+    <section className="banners" aria-labelledby="banners-h">
+      <div>
+        <h3 id="banners-h">Banners</h3>
+        <p className="muted">A card at the top of every member's rewards page. Use it for ESF news or a paid vendor ad. {live > 1 ? `${live} banners are on, so members see them take turns every 6 seconds.` : live === 1 ? "1 banner is on." : "No banners are on, so members don't see one."} Click Save settings when you're done.</p>
+      </div>
+      {banners.map((b, i) => (
+        <article className="banner-edit" key={i} data-off={!b.active}>
+          <div className="banner-fields">
+            <div className="banner-top">
+              <div className="seg" role="group" aria-label="Kind of banner">
+                <button type="button" aria-pressed={!b.ad} onClick={() => set(i, { ad: false })}>ESF announcement</button>
+                <button type="button" aria-pressed={b.ad} onClick={() => set(i, { ad: true })}>Sponsored ad</button>
+              </div>
+              <label className="check"><input type="checkbox" checked={b.active} onChange={(e) => set(i, { active: e.target.checked })} />Show to members</label>
+            </div>
+            {b.ad ? <label>Who's paying for it<input value={b.sponsor} maxLength={80} required placeholder="e.g. Kohler" onChange={(e) => set(i, { sponsor: e.target.value })} /></label> : null}
+            <label><span className="lab">Headline<Count v={b.headline} max={80} /></span><input value={b.headline} maxLength={80} placeholder={b.ad ? "e.g. 10% off Kohler sinks this month" : "e.g. Lisbon showroom open Saturdays"} onChange={(e) => set(i, { headline: e.target.value })} /></label>
+            <label><span className="lab">One more line (optional)<Count v={b.body} max={160} /></span><input value={b.body} maxLength={160} placeholder="A short detail members should know" onChange={(e) => set(i, { body: e.target.value })} /></label>
+            <div className="row">
+              <button type="button" className="link" disabled={i === 0} onClick={() => move(i, -1)}>Move up</button>
+              <button type="button" className="link" disabled={i === banners.length - 1} onClick={() => move(i, 1)}>Move down</button>
+              <button type="button" className="link danger" onClick={() => setBanners((bs) => bs.filter((_, j) => j !== i))}>Delete</button>
+            </div>
+          </div>
+          <figure className="banner-preview" aria-label="What members see">
+            <figcaption>What members see{b.active ? "" : " (hidden)"}</figcaption>
+            <div className="banner-card" data-sponsored={b.ad}>
+              <span className="banner-tag">{b.ad ? `Sponsored · ${b.sponsor.trim() || "Sponsor name"}` : "ESF announcement"}</span>
+              <strong>{b.headline.trim() || "Your headline"}</strong>
+              {b.body.trim() ? <span>{b.body}</span> : null}
+            </div>
+          </figure>
+        </article>
+      ))}
+      {banners.length < MAX_BANNERS ? (
+        <div className="row">
+          <button type="button" className="btn ghost" onClick={() => add(false)}>+ ESF announcement</button>
+          <button type="button" className="btn ghost" onClick={() => add(true)}>+ Sponsored ad</button>
+        </div>
+      ) : <p className="muted small">That's the most banners ({MAX_BANNERS}).</p>}
+    </section>
+  );
+}
+
+const Count = ({ v, max }: { v: string; max: number }) => <span className="count" aria-hidden>{v.length}/{max}</span>;
+
 const VIEWS: Record<Tab, (p: Props) => ReactNode> = { Queue, Reconcile, Payouts, Members, Settings };
 
 export function RewardsAdminApp() {
   const [token, setToken] = useState<string | null>(DEMO_TOKEN);
   const [email, setEmail] = useState("");
+  const [metaName, setMetaName] = useState("");
+  const [me, setMe] = useState<StaffMe | null>(null);
   const [o, setO] = useState<Overview | null>(null);
   const [tab, setTab] = useState<Tab>("Queue");
   const [msg, setMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     if (!supabase) return;
-    const apply = (s: any) => { setToken(s?.access_token ?? null); setEmail(s?.user?.email ?? ""); };
+    const apply = (s: any) => {
+      setToken(s?.access_token ?? null);
+      setEmail(s?.user?.email ?? "");
+      setMetaName(String(s?.user?.user_metadata?.full_name ?? s?.user?.user_metadata?.name ?? "").trim());
+    };
     void supabase.auth.getSession().then(({ data }) => apply(data.session));
     const { data } = supabase.auth.onAuthStateChange((_e, s) => apply(s));
     return () => data.subscription.unsubscribe();
@@ -507,6 +562,25 @@ export function RewardsAdminApp() {
   useEffect(() => {
     if (!token) return setO(null);
     api(token, "/overview").then(setO, (e) => setMsg({ kind: "error", text: e.message }));
+  }, [token]);
+  useEffect(() => {
+    if (!token || DEMO_TOKEN) return setMe(null);
+    staffMe(token).then(setMe, () => setMe(null));
+  }, [token]);
+
+  // Keep the Queue current: re-fetch on every tab switch, when the window comes back into view, and every minute while it's open.
+  // A refresh never clears a form someone is typing in (forms are keyed by row id + version).
+  const refresh = () => {
+    if (!token) return;
+    api(token, "/overview").then(setO, () => {});
+  };
+  useEffect(() => {
+    if (!token) return;
+    const onShow = () => { if (document.visibilityState === "visible") refresh(); };
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") refresh(); }, REFRESH_MS);
+    document.addEventListener("visibilitychange", onShow);
+    window.addEventListener("focus", onShow);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onShow); window.removeEventListener("focus", onShow); };
   }, [token]);
 
   const act: Act = async (path, method, body, ok) => {
@@ -522,6 +596,13 @@ export function RewardsAdminApp() {
     }
   };
   const View = VIEWS[tab];
+  const displayName = me?.full_name?.trim() || metaName || nameFromEmail(email) || "Staff";
+  const roleTitle = String(me?.job_title || me?.department || me?.role || "").replace(/_/g, " ").trim();
+  const chipSubtitle = roleTitle || (email && email.toLowerCase() !== displayName.toLowerCase() ? email : "");
+  const menuItems: EliteosTopbarMenuItem[] = [
+    { label: "Open Home", meta: "eliteOS launcher", href: homeUrl(), icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden><path d="M3 11.5L12 4l9 7.5" /><path d="M5 10v10h14V10" /></svg> },
+    { label: "Refresh", meta: "Check for new sign-ups and jobs", onClick: refresh, icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden><path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 4v5h-5" /></svg> },
+  ];
   const badge: Partial<Record<Tab, number>> = {
     Queue: (o?.applications.filter((a) => a.status === "new").length ?? 0) + (o?.jobs.filter((r) => r.status === "submitted").length ?? 0),
     Reconcile: o?.jobs.filter((r) => r.status === "approved").length ?? 0,
@@ -529,12 +610,27 @@ export function RewardsAdminApp() {
   };
   return (
     <>
-      <EliteosTopbar appName="ESF Rewards" organizationName="Elite Stone Fabrication" logoSrc="https://www.elitestonefabrication.com/wp-content/uploads/2021/09/cropped-ESF-Horizontal-Logo-500x150-px_09_09.png" initials={DEMO_TOKEN ? "DS" : email.slice(0, 2).toUpperCase()} userName={DEMO_TOKEN ? "Demo staff" : email} userEmail={email || undefined} userSubtitle={DEMO_TOKEN ? "Local demo data" : undefined} onSignOut={supabase ? () => void supabase!.auth.signOut() : undefined} />
+      <EliteosTopbar
+        appName="ESF Rewards"
+        organizationName={me?.organization_name || "Elite Stone Fabrication"}
+        logoSrc={ESF_LOGO_URL}
+        homeHref={homeUrl()}
+        {...(token
+          ? {
+              userName: DEMO_TOKEN ? "Demo staff" : displayName,
+              userEmail: email || undefined,
+              userSubtitle: DEMO_TOKEN ? "Local demo data" : chipSubtitle,
+              initials: DEMO_TOKEN ? "DS" : initialsFor(displayName, email),
+              menuItems,
+              onSignOut: supabase ? () => void supabase!.auth.signOut() : undefined,
+            }
+          : {})}
+      />
       <main className="shell">
         {!token ? <p className="note">Sign in from eliteOS Home to continue. Admin access required.</p> : (
           <>
             {DEMO_TOKEN ? <p className="demo">{import.meta.env.VITE_DEMO_STANDALONE === "1" ? "Demo. Made-up people and jobs, saved only on this device. Tap Reset to start over." : "Local demo. Fictional people and jobs. Restarting the demo server resets it."}</p> : null}
-            <nav className="tabs" aria-label="Rewards">{TABS.map((t) => <button key={t} type="button" aria-current={tab === t ? "page" : undefined} onClick={() => { setTab(t); setMsg(null); }}>{t}{badge[t] ? ` (${badge[t]})` : ""}</button>)}</nav>
+            <nav className="tabs" aria-label="Rewards">{TABS.map((t) => <button key={t} type="button" aria-current={tab === t ? "page" : undefined} onClick={() => { setTab(t); setMsg(null); refresh(); }}>{t}{badge[t] ? ` (${badge[t]})` : ""}</button>)}</nav>
             {msg ? <p className={msg.kind === "ok" ? "success" : "error"} role={msg.kind === "ok" ? "status" : "alert"}>{msg.text}</p> : null}
             {o ? <section className="view"><View o={o} act={act} /></section> : msg ? null : <p role="status">Loading…</p>}
           </>

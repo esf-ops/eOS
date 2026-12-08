@@ -91,7 +91,7 @@ export function buildWelcomeEmail(m) {
         </tr>
         <tr>
           <td class="esf-px" style="padding:18px 40px 4px 40px;">
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${step(1, "Sign in", `Use <strong style="color:${INK};">${esc(m.email)}</strong>. We'll email you a code. No password.`)}${step(2, "Submit your jobs", "Job name, customer, ESF location, and whether it's a sale or referral.")}${step(3, "Get paid", "2% of the final invoice, including tax, once it's paid in full. Request your payout any time.")}
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${step(1, "Sign in", `Use <strong style="color:${INK};">${esc(m.email)}</strong>. We'll email you a code. No password.`)}${step(2, "Submit your jobs", "Job name, customer, ESF location, and whether it's a sale or referral.")}${step(3, "Get paid", "2% of the final paid invoice. Request your payout any time.")}
             </table>
           </td>
         </tr>
@@ -132,7 +132,7 @@ export function buildWelcomeEmail(m) {
     "",
     `1. Sign in: use ${m.email}. We'll email you a code. No password.`,
     "2. Submit your jobs: job name, customer, ESF location, and sale or referral.",
-    "3. Get paid: 2% of the final invoice, including tax, once it's paid in full. Request your payout any time.",
+    "3. Get paid: 2% of the final paid invoice. Request your payout any time.",
     "",
     `Sign in: ${signIn}`,
     "",

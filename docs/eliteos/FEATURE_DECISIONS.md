@@ -5809,3 +5809,10 @@ The ownership boundaries, current repository scaffold, migration/retirement maps
 | **Revisit trigger** | A daily digest instead of one email each; phone push notifications; more than Resend's free plan allows. |
 
 ---
+
+### 432. ESF Rewards — payout provider likely Tremendous; "2% of the final paid invoice"; staff top bar, auto-refresh, banner editor (2026-12-08)
+
+- **Payouts:** Chris says ESF will likely use **Tremendous** (Trolley is the backup) instead of Stripe Connect or Global Payouts. Tremendous emails each reward to the member, who picks how to be paid; it collects W-9s and handles 1099s, so bank and tax details stay with a third party (Tanner's rule). The code keeps its provider-neutral `payouts` interface (`onboardingLink`, `send` with an idempotency key); the connector is built once the account exists. All member and staff text now says "payouts" / "payout partner" instead of "Stripe".
+- **Reward wording:** every member-facing line, the approval email, and staff labels now say **2% of the final paid invoice** (no "including sales tax"). The math is unchanged: staff enter the invoice's final paid total and 2% of it is the reward.
+- **Staff app:** the eliteOS top bar now matches the other heads (name and title from `/api/me`, initials from the name, "Open Home" and "Refresh" menu, brand links to Home). The Queue refreshes on every tab switch, when the window comes back into view, and every 60 seconds while visible; forms aren't cleared by a refresh.
+- **Banners:** Settings shows each banner as a card with a choice of "ESF announcement" or "Sponsored ad" (sponsor name required for ads), a "Show to members" switch, move up/down, and a live preview of exactly what members see. No blank banner on first run. Same stored shape (`headline`, `body`, `sponsor`, `active`), so no data change.
