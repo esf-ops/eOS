@@ -16,6 +16,7 @@ import { createDealerPortalService, DealerPortalError } from "./dealerPortalServ
 import { createSupabaseStore } from "./dealerPortalStores.mjs";
 import { STAFF_ALERTS_FLAG, STAFF_ALERT_EMAILS_ENV, WELCOME_EMAIL_FLAG, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired } from "./dealerPortalLogins.mjs";
+import { createStripePayouts } from "./dealerPortalStripePayouts.mjs";
 
 /** Verified token -> identity. Read-only: never creates or edits a profile. */
 export function createSupabaseDesignerIdentity(getSupabase) {
@@ -109,6 +110,26 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
   app.post(`${A}/payouts/:id/send`, ...staff((c, r) => service.sendPayout(c, r.params.id, r.body)));
 }
 
+export const PAYOUTS_PROVIDER_ENV = "DEALER_PORTAL_PAYOUTS_PROVIDER";
+
+/**
+ * The payout provider from env, or null (Send and payout setup stay off). Only Stripe Global Payouts exists:
+ * DEALER_PORTAL_PAYOUTS_PROVIDER=stripe + STRIPE_PAYOUTS_SECRET_KEY (sk_/rk_ test or live) + STRIPE_FINANCIAL_ACCOUNT_ID (fa_...),
+ * optional STRIPE_API_VERSION. A half-set or bad config logs and stays off rather than crashing the Brain.
+ */
+export function payoutsFromEnv(env, { appUrl, fetch: f = globalThis.fetch, log = console } = {}) {
+  const provider = String(env[PAYOUTS_PROVIDER_ENV] ?? "").trim().toLowerCase();
+  if (provider !== "stripe") return null;
+  try {
+    const payouts = createStripePayouts({ apiKey: env.STRIPE_PAYOUTS_SECRET_KEY, financialAccountId: env.STRIPE_FINANCIAL_ACCOUNT_ID, apiVersion: env.STRIPE_API_VERSION, appUrl, fetch: f });
+    log.info?.(`[dealer-portal] payouts: Stripe (${payouts.environment})`);
+    return payouts;
+  } catch (e) {
+    log.error?.(`[dealer-portal] payouts off: ${e?.message ?? e}`);
+    return null;
+  }
+}
+
 /** @returns {boolean} whether anything was registered */
 export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireAuth, requireHeadAccess, getSupabase }) {
   if (!isDealerPortalApiEnabled(env)) return false;
@@ -117,6 +138,7 @@ export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireA
   const alertTo = parseAlertRecipients(env[STAFF_ALERT_EMAILS_ENV]);
   const service = createDealerPortalService({
     store: createSupabaseStore(getSupabase),
+    payouts: payoutsFromEnv(env, { appUrl: memberAppUrl }),
     logins: createSupabaseMemberLogins(getSupabase),
     // Member emails ("You're approved", "Job approved", "Reward ready"): off unless the flag is on and the member app URL is known (the email links to it).
     notify: String(env[WELCOME_EMAIL_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(memberAppUrl) ? createWelcomeEmailNotifier({ appUrl: memberAppUrl }) : null,

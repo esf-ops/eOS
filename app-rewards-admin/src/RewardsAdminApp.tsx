@@ -290,6 +290,12 @@ function Payouts({ o, act }: Props) {
     <>
       <div className="toolbar"><CompanyFilter o={o} value={f.company} onChange={f.setCompany} /></div>
       <p className="note">Members request a payout whenever they like. Send each request within {o.settings.payout_sla_hours} hours. Bank and tax details stay with the payout partner, never ESF.{o.payouts_connected ? "" : " Payouts aren't connected yet, so nothing can be sent."}</p>
+      {o.payouts_connected && o.payouts_environment ? (
+        <p className={o.payouts_environment === "sandbox" ? "demo" : "note"}>
+          Paid through {o.payouts_provider ?? "the payout partner"}{o.payouts_environment === "sandbox" ? " in TEST mode: no real money moves" : ""}. Send pays the member's bank by next-day ACH.
+          {o.payouts_balance_cents != null ? ` Payout balance: ${usd(o.payouts_balance_cents)}.` : ""}
+        </p>
+      ) : null}
       <h2>Requested</h2>
       {requested.length ? requested.map((p: Row) => (
         <article className="card" key={`${p.id}${p.row_version}`}>

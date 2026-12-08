@@ -11,6 +11,8 @@ import { createClient } from "@supabase/supabase-js";
 import { createMemoryStore, createSupabaseStore, TABLES } from "./dealerPortalStores.mjs";
 import { buildStaffAlertEmail, buildJobUpdateEmail, buildWelcomeEmail, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients, STAFF_ALERTS_PER_HOUR } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired, ESF_REWARDS_MEMBER_HEAD_SLUG } from "./dealerPortalLogins.mjs";
+import { createStripePayouts, stripeEnvironment } from "./dealerPortalStripePayouts.mjs";
+import { payoutsFromEnv } from "./dealerPortalRoutes.mjs";
 import { normalizeInvoiceNumber, parseDollarsToCents, rewardCents, centralDate, looksLikeTaxId } from "./rewardsMath.mjs";
 import { COMPANIES, DESIGNERS, ORG, PROGRAM, STAFF_ID, createDemoPayouts, identityFor } from "./dev/dealerPortalFixtures.mjs";
 
@@ -55,7 +57,7 @@ async function world({ clock = "2026-11-20T18:00:00Z" } = {}) {
   await s.setProgramStatus(staff, { status: "active" });
   return { store, s, t };
 }
-/** Adds a member the way ESF would, accepts the terms, and (optionally) sets up Stripe. */
+/** Adds a member the way ESF would, accepts the terms, and (optionally) sets up payouts. */
 async function enroll(w, key, company = COMPANIES[0], { payouts = true } = {}) {
   const id = identityFor(key);
   await w.s.addMember(staff, { company, email: id.email, full_name: id.full_name, role: "Designer" });
@@ -154,7 +156,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   await rejects(w.s.resolveMember({ ...id, organizationId: "22222222-2222-4222-8222-222222222222" }), "not_enrolled");
   let ctx = await w.s.resolveMember(id);
   assert.deepEqual([ctx.member.status, ctx.account.display_name], ["active", "Hart Design Co."], "terms were accepted at sign-up, so the first sign-in is active");
-  assert.equal((await w.s.designerHome(ctx)).can_submit, true, "can submit right away, before Stripe setup");
+  assert.equal((await w.s.designerHome(ctx)).can_submit, true, "can submit right away, before payout setup");
 
   // Added directly by ESF: accepts the terms on first sign-in.
   await w.s.addMember(staff, { company: COMPANIES[1], email: "casey@example.test", full_name: "Casey Demo" });
@@ -255,7 +257,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   const sam = await enroll(w, "sam", COMPANIES[3], { payouts: false });
   const r = await w.s.submitJob(await sam(), jobBody({ path: "sale" }));
   let p = await approveAndReconcile(w, r.id, "50106", "8640");
-  await rejects(w.s.requestPayout(await sam()), "payout_setup_required", "no request before Stripe setup");
+  await rejects(w.s.requestPayout(await sam()), "payout_setup_required", "no request before payout setup");
   await w.s.startPayoutSetup(await sam());
   await w.s.requestPayout(await sam());
   [p] = await w.store.list("payouts", { id: p.id });
@@ -271,7 +273,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   await w.s.requestPayout(await sam());
   [p2] = await w.store.list("payouts", { id: p2.id });
   await rejects(noProvider.sendPayout(staff, p2.id, { row_version: p2.row_version }), "payouts_not_connected");
-  ok("no request before Stripe setup; provider failure sends nothing and can be retried; idempotency key per payout; no provider = no money");
+  ok("no request before payout setup; provider failure sends nothing and can be retried; idempotency key per payout; no provider = no money");
 }
 
 // ── same customer from two members
@@ -653,5 +655,126 @@ if (testDb) {
   const boom = createWelcomeEmailNotifier({ appUrl: "https://x.test", send: async () => { throw new Error("down"); } });
   assert.deepEqual(await boom.jobApproved({ fullName: "A", email: "a@x.test", jobName: "J" }), { sent: false, error: "down" }, "never throws");
   ok("final invoice sent: 2% estimate, fixable, one job per invoice; member emails on approval and reward ready, logged, never block");
+}
+// ── Stripe Global Payouts: the real payout provider, against a fake Stripe API
+{
+  const KEY = "sk_test_fakeKeyForTests";
+  const FA = "fa_test_esf";
+  const APP = "https://rewards.example.test";
+  /** A fake Stripe v2: idempotent by Idempotency-Key like the real one; recipients turn "active" when told to. */
+  function fakeStripe({ balance = 50_000, payStatus = "processing" } = {}) {
+    const accounts = new Map();
+    const payments = new Map();
+    const byKey = new Map();
+    const calls = [];
+    let mode = null;
+    const reply = (code, body) => ({ status: code, json: async () => body });
+    const acct = (a) => ({ id: a.id, object: "v2.core.account", contact_email: a.email, configuration: { recipient: { capabilities: { bank_accounts: { ach: { status: a.active ? "active" : "pending" } } } } } });
+    const f = async (url, init) => {
+      const u = new URL(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ path: u.pathname, method: init.method, headers: init.headers, body });
+      if (mode === "throw") throw new Error("socket hang up");
+      if (mode) return reply(mode.status, { error: { type: "invalid_request_error", code: mode.code, message: `fake ${mode.code}` } });
+      const k = init.headers["Idempotency-Key"];
+      if (k && byKey.has(k)) return reply(200, byKey.get(k));
+      let out;
+      if (init.method === "POST" && u.pathname === "/v2/core/accounts") {
+        const a = { id: `acct_test${accounts.size + 1}`, email: body.contact_email, active: false };
+        accounts.set(a.id, a);
+        out = acct(a);
+      } else if (init.method === "GET" && u.pathname.startsWith("/v2/core/accounts/")) {
+        const a = accounts.get(decodeURIComponent(u.pathname.split("/").pop()));
+        if (!a) return reply(404, { error: { code: "not_found", message: "no" } });
+        return reply(200, acct(a));
+      } else if (u.pathname === "/v2/core/account_links") {
+        out = { object: "v2.core.account_link", account: body.account, url: `https://accounts.stripe.com/r/${body.account}#alu_test`, expires_at: "2026-12-08T18:00:00Z", use_case: body.use_case };
+      } else if (u.pathname === "/v2/money_management/payout_methods") {
+        return reply(200, { data: [{ id: "usba_test1", type: "bank_account", bank_account: { last4: "6789" } }] });
+      } else if (u.pathname === `/v2/money_management/financial_accounts/${FA}`) {
+        return reply(200, { id: FA, balance: { available: { usd: { value: balance, currency: "usd" } } } });
+      } else if (u.pathname === "/v2/money_management/outbound_payments") {
+        const a = accounts.get(body.to.recipient);
+        if (!a?.active) return reply(400, { error: { code: "recipient_capability_not_active", message: "not active" } });
+        if (body.amount.value > balance) return reply(400, { error: { code: "insufficient_funds", message: "low" } });
+        balance -= body.amount.value;
+        out = { id: `obp_test${payments.size + 1}`, object: "v2.money_management.outbound_payment", status: payStatus, amount: body.amount };
+        payments.set(out.id, out);
+      } else return reply(404, { error: { code: "not_found" } });
+      if (k) byKey.set(k, out);
+      return reply(200, out);
+    };
+    return { f, calls, accounts, payments, setMode: (m) => { mode = m; }, activate: (id) => { accounts.get(id).active = true; } };
+  }
+
+  assert.deepEqual([stripeEnvironment("sk_test_x"), stripeEnvironment("rk_test_x"), stripeEnvironment("rk_live_x")], ["sandbox", "sandbox", "production"]);
+  assert.throws(() => stripeEnvironment("pk_test_x"), /secret or restricted/, "a publishable key is refused");
+  assert.throws(() => createStripePayouts({ apiKey: KEY, financialAccountId: "", appUrl: APP }), /fa_/);
+  assert.throws(() => createStripePayouts({ apiKey: KEY, financialAccountId: FA, appUrl: "http://x.test" }), /https/);
+  const quiet = { info() {}, error() {} };
+  assert.equal(payoutsFromEnv({}, { appUrl: APP, log: quiet }), null, "off unless asked for");
+  assert.equal(payoutsFromEnv({ DEALER_PORTAL_PAYOUTS_PROVIDER: "stripe", STRIPE_PAYOUTS_SECRET_KEY: "nope", STRIPE_FINANCIAL_ACCOUNT_ID: FA }, { appUrl: APP, log: quiet }), null, "bad key = off, Brain still starts");
+  assert.equal(payoutsFromEnv({ DEALER_PORTAL_PAYOUTS_PROVIDER: "stripe", STRIPE_PAYOUTS_SECRET_KEY: KEY, STRIPE_FINANCIAL_ACCOUNT_ID: FA }, { appUrl: APP, log: quiet }).environment, "sandbox");
+
+  const fake = fakeStripe();
+  const sp = createStripePayouts({ apiKey: KEY, financialAccountId: FA, appUrl: APP, fetch: fake.f });
+  const w = await world();
+  const s = createDealerPortalService({ store: w.store, payouts: sp, now: () => w.t.now });
+  const dana = await enroll(w, "dana", COMPANIES[1], { payouts: false });
+
+  // Setup: one recipient per member (idempotent), then Stripe's hosted page; "pending" until Stripe says ACH is active.
+  const first = await s.startPayoutSetup(await dana());
+  assert.ok(first.url.startsWith("https://accounts.stripe.com/"), "member goes to Stripe's page");
+  const link = fake.calls.find((c) => c.path === "/v2/core/account_links").body;
+  assert.deepEqual([link.use_case.type, link.use_case.account_onboarding.return_url], ["account_onboarding", `${APP}/partners?payouts=done`]);
+  let [m] = await w.store.list("members", { email: "dana@example.test" });
+  assert.deepEqual([m.payout_status, m.payout_account_ref], ["pending", "acct_test1"]);
+  await s.startPayoutSetup(await dana());
+  assert.equal(fake.accounts.size, 1, "going back to setup reuses the same Stripe recipient");
+  const created = fake.calls.find((c) => c.path === "/v2/core/accounts");
+  assert.deepEqual([created.headers["Idempotency-Key"], created.headers["Stripe-Version"], created.headers.Authorization, created.body.identity, created.body.configuration.recipient.capabilities.bank_accounts.ach.requested], [`esf-recipient-${m.id}`, "2026-11-18.endive", `Bearer ${KEY}`, { country: "us", entity_type: "individual" }, true]);
+  assert.equal((await s.designerHome(await dana())).member.payout_status, "pending", "not ready until Stripe verifies the bank");
+  const r = await s.submitJob(await dana(), jobBody({ path: "sale" }));
+  let p = await approveAndReconcile(w, r.id, "50130", "12,345.67");
+  await rejects(s.requestPayout(await dana()), "payout_setup_required", "no request while Stripe is still checking");
+  fake.activate("acct_test1");
+  const home = await s.designerHome(await dana());
+  assert.deepEqual([home.member.payout_status, home.member.payout_method], ["ready", "Bank account ending 6789 (through Stripe)"], "home picks up Stripe's verification");
+  await s.requestPayout(await dana());
+  [p] = await w.store.list("payouts", { id: p.id });
+  const ov = await s.adminOverview(staff);
+  assert.deepEqual([ov.payouts_provider, ov.payouts_environment, ov.payouts_balance_cents, ov.payouts.find((x) => x.id === p.id).payout_ready], ["Stripe", "sandbox", 50000, true], "staff see Stripe TEST mode + balance");
+
+  // Errors go back to the queue with a plain-English reason; retries reuse the same Idempotency-Key.
+  fake.setMode({ status: 400, code: "insufficient_funds" });
+  await assert.rejects(s.sendPayout(staff, p.id, { row_version: p.row_version }), (e) => e.code === "payout_failed" && /balance is too low/.test(e.message));
+  [p] = await w.store.list("payouts", { id: p.id });
+  assert.deepEqual([p.status, /balance is too low/.test(p.last_error)], ["queued", true]);
+  fake.setMode("throw");
+  await rejects(s.sendPayout(staff, p.id, { row_version: p.row_version }), "payout_failed");
+  [p] = await w.store.list("payouts", { id: p.id });
+  fake.setMode(null);
+  await s.sendPayout(staff, p.id, { row_version: p.row_version });
+  const posts = fake.calls.filter((c) => c.path === "/v2/money_management/outbound_payments");
+  assert.deepEqual([...new Set(posts.map((c) => c.headers["Idempotency-Key"]))], [`esf-payout-${p.id}`], "every try uses the same Idempotency-Key");
+  assert.equal(fake.payments.size, 1, "one payment, however many tries");
+  const b = posts.at(-1).body;
+  assert.deepEqual([b.from, b.to.recipient, b.amount, b.to.payout_method_options.bank_account.preferred_networks, b.statement_descriptor], [{ financial_account: FA, currency: "usd" }, "acct_test1", { value: 24691, currency: "usd" }, ["ach"], "ESF REWARDS"]);
+  const [sent] = await w.store.list("payouts", { id: p.id });
+  assert.deepEqual([sent.status, sent.provider_ref, sent.last_error], ["sent", "obp_test1", null]);
+  // A retry after Stripe already made the payment (lost response) gets the same payment back, not a second one.
+  assert.deepEqual(await sp.send({ idempotencyKey: `esf-payout-${p.id}`, accountRef: "acct_test1", amountCents: 24691 }), { ref: "obp_test1", status: "processing" });
+  assert.equal(fake.payments.size, 1);
+  await assert.rejects(sp.send({ idempotencyKey: "k", accountRef: "acct_test1", amountCents: 0 }), /bad amount/);
+  await assert.rejects(sp.send({ idempotencyKey: "k", accountRef: "acct_test2", amountCents: 100 }), (e) => /checking this member's bank/.test(e.userMessage), "unverified recipient explained");
+  const failing = fakeStripe({ payStatus: "failed" });
+  const fsp = createStripePayouts({ apiKey: KEY, financialAccountId: FA, appUrl: APP, fetch: failing.f });
+  const ref = (await fsp.onboardingLink({ memberId: "m1", email: "x@example.test", name: "X" })).accountRef;
+  failing.activate(ref);
+  await assert.rejects(fsp.send({ idempotencyKey: "k3", accountRef: ref, amountCents: 100 }), /failed/, "a failed payment is not 'sent'");
+  fake.setMode({ status: 503, code: "api_error" });
+  assert.equal((await s.designerHome(await dana())).member.payout_status, "ready", "a Stripe outage never breaks the member's page");
+  fake.setMode(null);
+  ok("Stripe: key picks sandbox/live; one recipient per member; Stripe-hosted bank setup, ready only once ACH is active; one payment per payout via Idempotency-Key; errors go back to the queue with a reason; staff see mode + balance");
 }
 console.log("\nall ESF Rewards tests passed");
