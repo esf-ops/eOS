@@ -16,6 +16,7 @@ import { createDealerPortalService, DealerPortalError } from "./dealerPortalServ
 import { createSupabaseStore } from "./dealerPortalStores.mjs";
 import { STAFF_ALERTS_FLAG, STAFF_ALERT_EMAILS_ENV, WELCOME_EMAIL_FLAG, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired } from "./dealerPortalLogins.mjs";
+import { PAYOUTS_PROVIDER_ENV, createTremendousPayouts } from "./dealerPortalTremendous.mjs";
 
 /** Verified token -> identity. Read-only: never creates or edits a profile. */
 export function createSupabaseDesignerIdentity(getSupabase) {
@@ -109,6 +110,24 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
   app.post(`${A}/payouts/:id/send`, ...staff((c, r) => service.sendPayout(c, r.params.id, r.body)));
 }
 
+/**
+ * The payout provider from env, or null (Send stays disabled). Only Tremendous exists:
+ * DEALER_PORTAL_PAYOUTS_PROVIDER=tremendous + TREMENDOUS_API_KEY (TEST_... sandbox, PROD_... live) + TREMENDOUS_CAMPAIGN_ID.
+ * A half-set or bad config logs and stays off rather than crashing the Brain.
+ */
+export function payoutsFromEnv(env, { fetch: f = globalThis.fetch, log = console } = {}) {
+  const provider = String(env[PAYOUTS_PROVIDER_ENV] ?? "").trim().toLowerCase();
+  if (provider !== "tremendous") return null;
+  try {
+    const payouts = createTremendousPayouts({ apiKey: env.TREMENDOUS_API_KEY, campaignId: env.TREMENDOUS_CAMPAIGN_ID, fetch: f });
+    log.info?.(`[dealer-portal] payouts: Tremendous (${payouts.environment})`);
+    return payouts;
+  } catch (e) {
+    log.error?.(`[dealer-portal] payouts off: ${e?.message ?? e}`);
+    return null;
+  }
+}
+
 /** @returns {boolean} whether anything was registered */
 export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireAuth, requireHeadAccess, getSupabase }) {
   if (!isDealerPortalApiEnabled(env)) return false;
@@ -117,6 +136,7 @@ export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireA
   const alertTo = parseAlertRecipients(env[STAFF_ALERT_EMAILS_ENV]);
   const service = createDealerPortalService({
     store: createSupabaseStore(getSupabase),
+    payouts: payoutsFromEnv(env),
     logins: createSupabaseMemberLogins(getSupabase),
     // Member emails ("You're approved", "Job approved", "Reward ready"): off unless the flag is on and the member app URL is known (the email links to it).
     notify: String(env[WELCOME_EMAIL_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(memberAppUrl) ? createWelcomeEmailNotifier({ appUrl: memberAppUrl }) : null,

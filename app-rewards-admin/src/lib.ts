@@ -21,6 +21,8 @@ export interface Overview {
   applications: Row[];
   payouts: Row[];
   payouts_connected: boolean;
+  payouts_environment?: "sandbox" | "production" | null;
+  payouts_balance_cents?: number | null;
   settings: { locations: string[]; payout_sla_hours: number; banners: { headline: string; body: string; sponsor: string | null; active?: boolean }[] };
 }
 

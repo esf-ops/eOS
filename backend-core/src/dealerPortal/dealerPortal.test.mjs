@@ -11,6 +11,8 @@ import { createClient } from "@supabase/supabase-js";
 import { createMemoryStore, createSupabaseStore, TABLES } from "./dealerPortalStores.mjs";
 import { buildStaffAlertEmail, buildJobUpdateEmail, buildWelcomeEmail, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients, STAFF_ALERTS_PER_HOUR } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired, ESF_REWARDS_MEMBER_HEAD_SLUG } from "./dealerPortalLogins.mjs";
+import { createTremendousPayouts, tremendousBaseUrl } from "./dealerPortalTremendous.mjs";
+import { payoutsFromEnv } from "./dealerPortalRoutes.mjs";
 import { normalizeInvoiceNumber, parseDollarsToCents, rewardCents, centralDate, looksLikeTaxId } from "./rewardsMath.mjs";
 import { COMPANIES, DESIGNERS, ORG, PROGRAM, STAFF_ID, createDemoPayouts, identityFor } from "./dev/dealerPortalFixtures.mjs";
 
@@ -55,7 +57,7 @@ async function world({ clock = "2026-11-20T18:00:00Z" } = {}) {
   await s.setProgramStatus(staff, { status: "active" });
   return { store, s, t };
 }
-/** Adds a member the way ESF would, accepts the terms, and (optionally) sets up Stripe. */
+/** Adds a member the way ESF would, accepts the terms, and (optionally) sets up payouts. */
 async function enroll(w, key, company = COMPANIES[0], { payouts = true } = {}) {
   const id = identityFor(key);
   await w.s.addMember(staff, { company, email: id.email, full_name: id.full_name, role: "Designer" });
@@ -154,7 +156,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   await rejects(w.s.resolveMember({ ...id, organizationId: "22222222-2222-4222-8222-222222222222" }), "not_enrolled");
   let ctx = await w.s.resolveMember(id);
   assert.deepEqual([ctx.member.status, ctx.account.display_name], ["active", "Hart Design Co."], "terms were accepted at sign-up, so the first sign-in is active");
-  assert.equal((await w.s.designerHome(ctx)).can_submit, true, "can submit right away, before Stripe setup");
+  assert.equal((await w.s.designerHome(ctx)).can_submit, true, "can submit right away, before payout setup");
 
   // Added directly by ESF: accepts the terms on first sign-in.
   await w.s.addMember(staff, { company: COMPANIES[1], email: "casey@example.test", full_name: "Casey Demo" });
@@ -255,7 +257,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   const sam = await enroll(w, "sam", COMPANIES[3], { payouts: false });
   const r = await w.s.submitJob(await sam(), jobBody({ path: "sale" }));
   let p = await approveAndReconcile(w, r.id, "50106", "8640");
-  await rejects(w.s.requestPayout(await sam()), "payout_setup_required", "no request before Stripe setup");
+  await rejects(w.s.requestPayout(await sam()), "payout_setup_required", "no request before payout setup");
   await w.s.startPayoutSetup(await sam());
   await w.s.requestPayout(await sam());
   [p] = await w.store.list("payouts", { id: p.id });
@@ -271,7 +273,7 @@ ok("2% rounding, dollar parsing, invoice normalization, Central-time dates, tax-
   await w.s.requestPayout(await sam());
   [p2] = await w.store.list("payouts", { id: p2.id });
   await rejects(noProvider.sendPayout(staff, p2.id, { row_version: p2.row_version }), "payouts_not_connected");
-  ok("no request before Stripe setup; provider failure sends nothing and can be retried; idempotency key per payout; no provider = no money");
+  ok("no request before payout setup; provider failure sends nothing and can be retried; idempotency key per payout; no provider = no money");
 }
 
 // ── same customer from two members
@@ -653,5 +655,82 @@ if (testDb) {
   const boom = createWelcomeEmailNotifier({ appUrl: "https://x.test", send: async () => { throw new Error("down"); } });
   assert.deepEqual(await boom.jobApproved({ fullName: "A", email: "a@x.test", jobName: "J" }), { sent: false, error: "down" }, "never throws");
   ok("final invoice sent: 2% estimate, fixable, one job per invoice; member emails on approval and reward ready, logged, never block");
+}
+// ── Tremendous: the real payout provider, against a fake Tremendous API
+{
+  const KEY = "TEST_fake_key_for_tests";
+  /** A fake Tremendous: remembers orders by external_id like the real one (repeat -> 201 + same order). */
+  function fakeTremendous({ balance = 1000, status = "EXECUTED" } = {}) {
+    const orders = new Map();
+    const calls = [];
+    let mode = null;
+    const reply = (code, body) => ({ status: code, json: async () => body });
+    const f = async (url, init) => {
+      calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
+      if (mode === "throw") throw new Error("socket hang up");
+      if (mode) return reply(mode, { errors: { message: `fake ${mode}` } });
+      if (init.method === "GET" && url.endsWith("/funding_sources/BALANCE")) return reply(200, { funding_source: { id: "BALANCE", meta: { available_amount: balance } } });
+      const b = JSON.parse(init.body);
+      const prev = orders.get(b.external_id);
+      if (prev) return reply(201, { order: prev });
+      const cents = Math.round(b.reward.value.denomination * 100);
+      if (cents > balance * 100) return reply(402, { errors: { message: "Insufficient funds" } });
+      balance -= cents / 100;
+      const order = { id: `ORD${orders.size + 1}`, external_id: b.external_id, status, rewards: [{ id: `RW${orders.size + 1}` }] };
+      orders.set(b.external_id, order);
+      return reply(200, { order });
+    };
+    return { f, calls, orders, setMode: (m) => { mode = m; } };
+  }
+
+  assert.equal(tremendousBaseUrl("TEST_x"), "https://testflight.tremendous.com/api/v2");
+  assert.equal(tremendousBaseUrl("PROD_x"), "https://api.tremendous.com/api/v2");
+  assert.throws(() => tremendousBaseUrl("sk_live_x"), /TEST_|PROD_/, "unknown key refused");
+  assert.throws(() => createTremendousPayouts({ apiKey: KEY, campaignId: "" }), /CAMPAIGN/);
+  const quiet = { info() {}, error() {} };
+  assert.equal(payoutsFromEnv({}, { log: quiet }), null, "off unless asked for");
+  assert.equal(payoutsFromEnv({ DEALER_PORTAL_PAYOUTS_PROVIDER: "tremendous", TREMENDOUS_API_KEY: "nope", TREMENDOUS_CAMPAIGN_ID: "CAMP1234" }, { log: quiet }), null, "bad key = off, Brain still starts");
+  assert.equal(payoutsFromEnv({ DEALER_PORTAL_PAYOUTS_PROVIDER: "tremendous", TREMENDOUS_API_KEY: KEY, TREMENDOUS_CAMPAIGN_ID: "CAMP1234" }, { log: quiet }).environment, "sandbox");
+
+  const fake = fakeTremendous({ balance: 500 });
+  const tp = createTremendousPayouts({ apiKey: KEY, campaignId: "CAMP1234", fetch: fake.f });
+  const w = await world();
+  const s = createDealerPortalService({ store: w.store, payouts: tp, now: () => w.t.now });
+  const pat = await enroll(w, "dana", COMPANIES[1], { payouts: false });
+  const home = await s.designerHome(await pat());
+  assert.deepEqual([home.member.payout_status, home.member.payout_method], ["ready", tp.label], "no payout setup for members with Tremendous");
+  const r = await s.submitJob(await pat(), jobBody({ path: "sale" }));
+  let p = await approveAndReconcile(w, r.id, "50120", "12,345.67");
+  await s.requestPayout(await pat());
+  [p] = await w.store.list("payouts", { id: p.id });
+  const ov = await s.adminOverview(staff);
+  assert.deepEqual([ov.payouts_environment, ov.payouts_balance_cents, ov.payouts.find((x) => x.id === p.id).payout_ready], ["sandbox", 50000, true], "staff see TEST mode + balance");
+
+  fake.setMode(402);
+  await assert.rejects(s.sendPayout(staff, p.id, { row_version: p.row_version }), (e) => e.code === "payout_failed" && /balance is too low/.test(e.message));
+  [p] = await w.store.list("payouts", { id: p.id });
+  assert.deepEqual([p.status, /balance is too low/.test(p.last_error)], ["queued", true], "402: back in the queue with a plain-English reason");
+  fake.setMode("throw");
+  await rejects(s.sendPayout(staff, p.id, { row_version: p.row_version }), "payout_failed");
+  [p] = await w.store.list("payouts", { id: p.id });
+  fake.setMode(null);
+  await s.sendPayout(staff, p.id, { row_version: p.row_version });
+  const posts = fake.calls.filter((c) => c.init.method === "POST");
+  const keys = new Set(posts.map((c) => c.body.external_id));
+  assert.deepEqual([...keys], [`esf-payout-${p.id}`], "every try uses the same external_id");
+  assert.equal(fake.orders.size, 1, "one order, however many tries");
+  const b = posts.at(-1).body;
+  assert.deepEqual([b.payment.funding_source_id, b.reward.campaign_id, b.reward.value, b.reward.delivery.method, b.reward.recipient.email], ["BALANCE", "CAMP1234", { denomination: 246.91, currency_code: "USD" }, "EMAIL", (await w.store.list("members", { id: p.member_id }))[0].email]);
+  assert.equal(posts.at(-1).init.headers.Authorization, `Bearer ${KEY}`);
+  assert.ok(posts.every((c) => c.url === "https://testflight.tremendous.com/api/v2/orders"), "sandbox key -> sandbox URL");
+  const [sent] = await w.store.list("payouts", { id: p.id });
+  assert.deepEqual([sent.status, sent.provider_ref, sent.last_error], ["sent", "ORD1", null]);
+  // A retry after Tremendous already made the order (lost response) gets the same order back, not a second payment.
+  assert.deepEqual(await tp.send({ idempotencyKey: `esf-payout-${p.id}`, email: "x@example.test", name: "X", amountCents: 24691 }), { ref: "ORD1", status: "EXECUTED", pendingApproval: false });
+  assert.equal(fake.orders.size, 1);
+  await assert.rejects(tp.send({ idempotencyKey: "k", email: "x@example.test", amountCents: 0 }), /bad amount/);
+  const canceled = createTremendousPayouts({ apiKey: KEY, campaignId: "CAMP1234", fetch: fakeTremendous({ status: "CANCELED" }).f });
+  await assert.rejects(canceled.send({ idempotencyKey: "k2", email: "x@example.test", amountCents: 100 }), /CANCELED/, "a canceled order is not 'sent'");
+  ok("Tremendous: key picks sandbox/production; members need no setup; one order per payout via external_id; 402/timeouts go back to the queue with a reason; staff see mode + balance");
 }
 console.log("\nall ESF Rewards tests passed");

@@ -290,6 +290,12 @@ function Payouts({ o, act }: Props) {
     <>
       <div className="toolbar"><CompanyFilter o={o} value={f.company} onChange={f.setCompany} /></div>
       <p className="note">Members request a payout whenever they like. Send each request within {o.settings.payout_sla_hours} hours. Bank and tax details stay with the payout partner, never ESF.{o.payouts_connected ? "" : " Payouts aren't connected yet, so nothing can be sent."}</p>
+      {o.payouts_connected && o.payouts_environment ? (
+        <p className={o.payouts_environment === "sandbox" ? "demo" : "note"}>
+          Paid through Tremendous{o.payouts_environment === "sandbox" ? " TEST mode: no real money moves" : ""}. Each reward is emailed to the member, who picks bank, PayPal, Venmo or a gift card.
+          {o.payouts_balance_cents != null ? ` Balance: ${usd(o.payouts_balance_cents)}.` : ""}
+        </p>
+      ) : null}
       <h2>Requested</h2>
       {requested.length ? requested.map((p: Row) => (
         <article className="card" key={`${p.id}${p.row_version}`}>
