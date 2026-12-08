@@ -128,7 +128,7 @@ export function RewardsHome({ home, run, go, onSignOut, onPayoutSetup }: { home:
 
       <button type="button" className="portal-action portal-action--primary" disabled={!home.can_submit} onClick={() => go("submit")}>
         <strong>Submit a job</strong>
-        <span>{home.can_submit ? `Earn ${rateText(program?.rate_bps)} of the final invoice once it's paid in full.` : "Available once you've accepted the program terms."}</span>
+        <span>{home.can_submit ? `Earn ${rateText(program?.rate_bps)} of the final paid invoice.` : "Available once you've accepted the program terms."}</span>
       </button>
       {error ? <p className="portal-error" role="alert">{error}</p> : null}
 
@@ -176,7 +176,7 @@ export function RewardsHome({ home, run, go, onSignOut, onPayoutSetup }: { home:
       </section>
       <Banner banners={home.banners} compact />
       <InstallHint />
-      <p className="portal-muted portal-fine">Rewards are {rateText(program?.rate_bps)} of the final invoice total, including sales tax. They're paid to you personally, never to a business, and are taxable income.</p>
+      <p className="portal-muted portal-fine">Rewards are {rateText(program?.rate_bps)} of the final paid invoice. They're paid to you personally, never to a business, and are taxable income.</p>
     </PortalPage>
   );
 }

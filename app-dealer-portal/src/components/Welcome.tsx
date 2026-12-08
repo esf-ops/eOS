@@ -86,7 +86,7 @@ export function Welcome({ onToken, onBack }: { onToken: (t: string) => void; onB
               <ol className="portal-how">
                 <li><span><strong>Sign up</strong> with your email and company. ESF approves you.</span></li>
                 <li><span><strong>Submit</strong> each job you send to ESF.</span></li>
-                <li><span><strong>Get paid</strong> {rateText(pub?.program?.rate_bps)} of the final invoice once it's paid in full. Request your payout any time.</span></li>
+                <li><span><strong>Get paid</strong> {rateText(pub?.program?.rate_bps)} of the final paid invoice. Request your payout any time.</span></li>
               </ol>
               <button type="button" className="kiosk-btn kiosk-btn--primary" onClick={() => go("signin")}>Sign in</button>
               <button type="button" className="kiosk-btn kiosk-btn--ghost" onClick={() => go("apply")}>Sign up</button>

@@ -38,3 +38,25 @@ export async function api<T = Overview>(token: string, path: string, method = "G
 }
 export const usd = (c: number) => (Number(c) / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 export const day = (iso?: string | null) => (iso ? new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "–");
+
+export const ESF_LOGO_URL = "https://www.elitestonefabrication.com/wp-content/uploads/2021/09/cropped-ESF-Horizontal-Logo-500x150-px_09_09.png";
+export const homeUrl = () => String(import.meta.env.VITE_HEAD_URL_HOME ?? "").trim().replace(/\/+$/, "") || "https://www.eliteosfab.com";
+
+/** The signed-in staff user's eliteOS profile (name, title) for the top bar. */
+export interface StaffMe { full_name?: string | null; role?: string | null; job_title?: string | null; department?: string | null; organization_name?: string | null }
+export async function staffMe(token: string): Promise<StaffMe | null> {
+  if (!LOCAL && !BASE) return null;
+  const res = await fetch(`${BASE}/api/me`, { cache: "no-store", headers: { Authorization: `Bearer ${token}` } });
+  const data = await res.json().catch(() => null);
+  return res.ok && data?.ok ? (data.user as StaffMe) : null;
+}
+export function nameFromEmail(email: string): string {
+  const local = String(email || "").split("@")[0];
+  return local.replace(/[._-]+/g, " ").split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(" ");
+}
+export function initialsFor(name: string, email: string): string {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return String(email || "").slice(0, 2).toUpperCase() || "ES";
+}

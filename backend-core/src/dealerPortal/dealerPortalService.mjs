@@ -5,8 +5,8 @@
  *   SUBMIT      one form: job name, customer, ESF location, sale or referral, quote/invoice # (optional, add later)
  *   QUEUE       ESF approves or declines each job (the first to submit a customer gets credit)
  *   RECONCILE   once the job is installed and the invoice is paid in full, ESF enters the final invoice
- *               number and total (incl. tax) -> 2% of it is the member's reward, ready to pay out
- *   PAYOUT      the member taps Request payout any time -> finance sends it through Stripe Connect
+ *               number and paid total -> 2% of it is the member's reward, ready to pay out
+ *   PAYOUT      the member taps Request payout any time -> finance sends it through the payout provider
  *
  * Every step is stored and logged (dealer_rewards_events) for reporting.
  * Internal names (dealer_partner, rewards_account) are legacy identifiers; members never see "partner".
@@ -46,7 +46,7 @@ const sum = (rows, f) => rows.reduce((a, r) => a + Number(f(r) ?? 0), 0);
 
 export const PATHS = Object.freeze(["referral", "sale"]);
 export const ROLES = Object.freeze(["Designer", "Homebuilder", "Contractor", "Other"]);
-/** The reward rate is fixed for now: 2% of the final invoice total, including sales tax. */
+/** The reward rate is fixed for now: 2% of the final paid invoice. */
 export const DEFAULT_RATE_BPS = 200;
 /** A job still holding its customer for credit. */
 const LIVE = ["submitted", "approved", "payable"];
@@ -71,7 +71,7 @@ export function programSettings(program) {
 
 /**
  * @param {{ store: any, payouts?: { onboardingLink: Function, send: Function } | null, logins?: { provision: Function, setActive: Function } | null, now?: () => Date }} deps
- * payouts: Stripe Connect in production (not built yet); a fake one in the demo.
+ * payouts: the payout provider (likely Tremendous; not built yet); a fake one in the demo.
  * logins:  Supabase in production, so approving a member creates their email-code sign-in; the demo has none.
  * notify:  the "You're approved" email (dealerPortalEmails.mjs), only when DEALER_PORTAL_WELCOME_EMAIL_ENABLED=1.
  * alerts:  staff alert emails for new sign-ups and jobs (dealerPortalEmails.mjs), only when DEALER_PORTAL_STAFF_ALERTS_ENABLED=1.
@@ -229,7 +229,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     await log(ctx.member.organization_id, ctx.actor, "member.terms_accepted", "member", ctx.member.id, { terms_version: ctx.program.terms_version });
   }
 
-  /** Payout setup happens on Stripe's own pages (bank + tax details never touch ESF). */
+  /** Payout setup happens on the payout provider's own pages (bank + tax details never touch ESF). */
   async function startPayoutSetup(ctx) {
     if (!payouts) throw new DealerPortalError(503, "payouts_not_connected", "Payout setup isn't available yet.");
     const link = await payouts.onboardingLink({ memberId: ctx.member.id, email: ctx.member.email, existingRef: ctx.member.payout_account_ref ?? null });
@@ -306,7 +306,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
   /** The member asks for every ready reward at once. This starts ESF's 48-hour clock. */
   async function requestPayout(ctx) {
     if (ctx.member.status !== "active") throw denied("Your account isn't active.", "not_active");
-    if (ctx.member.payout_status !== "ready") throw conflict("Set up payouts with Stripe first, so ESF can pay you.", "payout_setup_required");
+    if (ctx.member.payout_status !== "ready") throw conflict("Set up payouts first, so ESF can pay you.", "payout_setup_required");
     const ready = await store.list("payouts", { member_id: ctx.member.id, status: "available" });
     if (!ready.length) throw conflict("Nothing is ready to pay out yet.", "nothing_ready");
     const at = now();
@@ -631,7 +631,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
 
   /**
    * Reconcile: the job is installed and the invoice is paid in full. ESF enters the FINAL invoice number and
-   * total (incl. tax, change orders included); 2% of it is locked as the reward, ready for the member to request.
+   * paid total (change orders included); 2% of it is locked as the reward, ready for the member to request.
    */
   async function reconcileJob(ctx, id, body) {
     const r = await one("jobs", { id, organization_id: ctx.organizationId }, "Job");
@@ -672,13 +672,13 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     return payout;
   }
 
-  /** Finance sends one requested reward through Stripe Connect. Production has no provider wired yet. */
+  /** Finance sends one requested reward through the payout provider. Production has no provider wired yet. */
   async function sendPayout(ctx, id, body) {
     const p = await one("payouts", { id, organization_id: ctx.organizationId }, "Payout");
     if (p.status !== "queued") throw conflict("This payout isn't waiting to be sent.");
-    if (!payouts) throw new DealerPortalError(503, "payouts_not_connected", "Stripe isn't connected yet.");
+    if (!payouts) throw new DealerPortalError(503, "payouts_not_connected", "Payouts aren't connected yet.");
     const m = await one("members", { id: p.member_id, organization_id: ctx.organizationId }, "Member");
-    if (m.payout_status !== "ready" || !m.payout_account_ref) throw conflict("This member hasn't finished Stripe setup yet.", "payout_setup_required");
+    if (m.payout_status !== "ready" || !m.payout_account_ref) throw conflict("This member hasn't finished payout setup yet.", "payout_setup_required");
     if (m.status === "suspended") throw conflict("This member is suspended.", "suspended");
     // Claim first so a double click can't send twice; the provider call uses the payout id as its idempotency key.
     await cas("payouts", { id: p.id, status: "queued", row_version: Number(body?.row_version) }, { status: "sending" });
@@ -687,7 +687,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       result = await payouts.send({ idempotencyKey: `esf-payout-${p.id}`, accountRef: m.payout_account_ref, amountCents: Number(p.amount_cents), description: "ESF Rewards" });
     } catch (e) {
       await store.update("payouts", { id: p.id, status: "sending" }, { status: "queued", last_error: String(e?.message ?? e).slice(0, 300) });
-      throw new DealerPortalError(502, "payout_failed", "Stripe didn't accept this payout. Nothing was sent. Try again.");
+      throw new DealerPortalError(502, "payout_failed", "The payout service didn't confirm this payout. Try again. It can't be paid twice.");
     }
     await store.update("payouts", { id: p.id, status: "sending" }, { status: "sent", sent_at: now().toISOString(), provider_ref: String(result.ref), sent_by: ctx.actor.userId, last_error: null });
     await log(ctx.organizationId, ctx.actor, "payout.sent", "payout", p.id, { amount_cents: Number(p.amount_cents), provider_ref: String(result.ref) });

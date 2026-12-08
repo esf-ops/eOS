@@ -2,7 +2,7 @@
 
 User-facing language: **members** who **sign up** and **submit jobs**, never "partners" (that word means companies like Fox). Internal identifiers (`dealer_partner`, `/partners` route, `dealer_rewards_*`) are unchanged.
 
-**Status (2026-12-06): live in production, program not yet open.** Merged (esf-ops/eOS#225, sign-in hardening esf-ops/eOS#224), deployed, API flag on. Sign-ups say "not open yet" until staff save Settings and set the program **Active**. Payouts can be requested but not sent (Stripe not wired). Terms are draft; legal questions below are open. Simplified on 2026-12-04 (see "Rules as built").
+**Status (2026-12-06): live in production, program not yet open.** Merged (esf-ops/eOS#225, sign-in hardening esf-ops/eOS#224), deployed, API flag on. Sign-ups say "not open yet" until staff save Settings and set the program **Active**. Payouts can be requested but not sent (payout provider not wired; likely Tremendous). Terms are draft; legal questions below are open. Simplified on 2026-12-04 (see "Rules as built").
 
 | Live | Where |
 |---|---|
@@ -37,22 +37,22 @@ User-facing language: **members** who **sign up** and **submit jobs**, never "pa
 
 1. **The kiosk is the landing page for everyone.** A "Rewards" button (top right) opens ESF Rewards. Installable web app (home screen on iPhone and Android, or desktop). No app store for now.
 2. **Who:** designers, homebuilders and contractors. Locations: ESF Dyersville, ESF Lisbon, ESF Iowa City (a setting).
-3. **Sign up:** name, email, company, role, phone, and accept the terms. ESF approves them in the Queue and picks their company (a typed name that matches an existing company, ignoring case and punctuation, is reused). They then sign in with an emailed code and set up payouts with Stripe. Company owner sign-off is **not** required to start (removed, can return later).
+3. **Sign up:** name, email, company, role, phone, and accept the terms. ESF approves them in the Queue and picks their company (a typed name that matches an existing company, ignoring case and punctuation, is reused). They then sign in with an emailed code and set up payouts with the payout provider. Company owner sign-off is **not** required to start (removed, can return later).
 4. **Submit a job, one form, five things:** job name, customer name, ESF location, sale or referral, and the ESF quote/invoice # (optional; can be added later). No amounts, sizes, install dates or customer contact details. No "told the customer" checkbox. The server's timestamp decides who submitted a customer first.
 5. **Queue:** ESF approves the job (credit) or declines it with a note the member sees. A job with the same customer name or quote # as an earlier live job is flagged; approving it anyway needs a written reason. No expiry, no "needs info" step.
-6. **Reconcile:** once the job is installed and the invoice is paid in full, ESF enters the final invoice # and the **final invoice total including tax**, ticks "Installed and paid in full", and can add a note. **Reward = 2% of that total** (fixed), locked at reconciliation, one payout per invoice. No QuickBooks check; staff's confirmation is the authority, logged with who and when.
-7. **Payout:** the member taps "Request payout" any time (all ready rewards at once; needs Stripe set up). Finance sends it through Stripe Connect, target 48 hours from the request. Paid to the person, never a business. Stripe holds bank and tax details; ESF stores only the Stripe account reference. Sends use an idempotency key and are claimed first, so a double click or retry can't pay twice; a provider failure puts the payout back with nothing sent.
+6. **Reconcile:** once the job is installed and the invoice is paid in full, ESF enters the final invoice # and the **final paid invoice total**, ticks "Installed and paid in full", and can add a note. **Reward = 2% of that total** (fixed), locked at reconciliation, one payout per invoice. No QuickBooks check; staff's confirmation is the authority, logged with who and when.
+7. **Payout:** the member taps "Request payout" any time (all ready rewards at once; needs payout setup). Finance sends it through the payout provider (likely Tremendous), target 48 hours from the request. Paid to the person, never a business. Stripe holds bank and tax details; ESF stores only the Stripe account reference. Sends use an idempotency key and are claimed first, so a double click or retry can't pay twice; a provider failure puts the payout back with nothing sent.
 8. **Member sees four stages:** Submitted → Approved → Reward ready → Paid (plus Declined or Withdrawn).
 9. Rotating banners on member pages: ESF announcements and paid vendor ads, always labeled "Sponsored".
 10. **Everything is logged** (append-only events table) and staff can download every job as a CSV for analytics.
 
-Removed in the simplification: 1099 tracker (Stripe can file 1099s), company consent, held messages, 180-day expiry, needs-info, customer disclosure checkbox, square footage, install timing, customer phone/email/address, QuickBooks evidence, the Moraware job-status page.
+Removed in the simplification: 1099 tracker (the payout provider collects W-9s and files 1099s), company consent, held messages, 180-day expiry, needs-info, customer disclosure checkbox, square footage, install timing, customer phone/email/address, QuickBooks evidence, the Moraware job-status page.
 
 ## Needs a decision
 
 | Question | Built as | Owner |
 |---|---|---|
-| Stripe Connect: confirm paying referral rewards to individuals (often other companies' employees) is an allowed use; account type; fees; who funds payouts; whether Stripe files the 1099s | Fake provider in the demo; none in production | Chris / TJ |
+| Payout provider (likely Tremendous, Trolley backup; Stripe dropped 2026-12-08): confirm paying referral rewards to individuals (often other companies' employees) is an allowed use; account type; fees; who funds payouts; whether Stripe files the 1099s | Fake provider in the demo; none in production | Chris / TJ |
 | Does the customer need to be told the member earns a reward? | Not asked in the app | TJ |
 | Company owner sign-off before its people can join | Not required to start | TJ |
 | Fox Des Moines / Fox Omaha / ESF Illinois: which company pays and issues the 1099 | Not modeled | TJ / CPA |
@@ -73,7 +73,7 @@ Commercial-bribery laws can apply (Nebraska and Illinois now in scope too) to pa
 6. ~~Vercel projects, env, domains, CORS; flag on~~ **Done 2026-12-06.**
 7. **Next:** in the staff app, save Settings and set the program Active. Pilot with one internal test member, then one company.
 8. Before scale: page the staff overview (loads the org's rewards rows) and add rate limits.
-9. Wire Stripe Connect (separate, approved change). Until then payouts can be requested but not sent.
+9. Wire the payout provider (likely Tremendous; Trolley backup) (separate, approved change). Until then payouts can be requested but not sent.
 
 ## Kiosk tiles on the member app
 
@@ -104,7 +104,7 @@ npm run dev --prefix app-rewards-admin     # http://127.0.0.1:5292
 
 - **Queue** (default tab): new sign-ups (approve with a company, or decline) and new jobs (approve or decline with a note; duplicates flagged).
 - **Reconcile:** approved jobs; enter the final invoice # and total once installed and paid in full.
-- **Payouts:** Requested (with the 48-hour clock and Send via Stripe), Ready not requested, Paid.
+- **Payouts:** Requested (with the 48-hour clock and Send), Ready not requested, Paid.
 - **Members:** search, company filter and sort, open jobs, ready/requested, paid this year and all time, last activity; click for a member's jobs. **Download CSV**: one row per job for analytics. Add a member directly.
 - **Settings:** program on/off, payout target, locations, banners, terms. The 2% is shown, not editable.
 - **Alerts:** every new sign-up and new job emails the staff alert list (`DEALER_PORTAL_STAFF_ALERT_EMAILS`, on with `DEALER_PORTAL_STAFF_ALERTS_ENABLED=1`), with an Open the Queue button. Possible duplicates are called out.

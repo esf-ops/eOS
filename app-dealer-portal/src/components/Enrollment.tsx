@@ -3,7 +3,7 @@ import type { PortalHome } from "../lib/api";
 
 type Run = (path: string, method: string, body?: unknown) => Promise<void>;
 
-/** Getting set up: program terms (only if ESF added them directly), then payouts with Stripe. */
+/** Getting set up: program terms (only if ESF added them directly), then payout setup with ESF's payout partner. */
 export function Enrollment({ home, run, onPayoutSetup }: { home: PortalHome; run: Run; onPayoutSetup: () => Promise<void> }) {
   const [agree, setAgree] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -12,7 +12,7 @@ export function Enrollment({ home, run, onPayoutSetup }: { home: PortalHome; run
   const payoutReady = member.payout_status === "ready";
   const steps = [
     { done: member.terms_accepted, title: "Accept the program terms", body: member.terms_accepted ? "Accepted." : "Read and accept the terms below." },
-    { done: payoutReady, title: "Set up payouts with Stripe", body: payoutReady ? `Paid to: ${member.payout_method ?? "your Stripe account"}` : member.payout_status === "pending" ? "Stripe is checking your details." : "Stripe collects your bank and tax details. ESF never sees them. You can submit jobs before this is done." },
+    { done: payoutReady, title: "Set up payouts", body: payoutReady ? `Paid to: ${member.payout_method ?? "your payout account"}` : member.payout_status === "pending" ? "Our payout partner is checking your details." : "ESF's payout partner collects your payment and tax details. ESF never sees them. You can submit jobs before this is done." },
   ];
   if (steps.every((s) => s.done)) return null;
   async function act(fn: () => Promise<void>) {
@@ -38,7 +38,7 @@ export function Enrollment({ home, run, onPayoutSetup }: { home: PortalHome; run
           <button type="button" className="kiosk-btn kiosk-btn--primary" disabled={!agree || busy} onClick={() => act(() => run("/terms", "POST", { accepted: true, terms_version: program.terms_version }))}>Accept terms</button>
         </>
       ) : !payoutReady ? (
-        <button type="button" className="kiosk-btn kiosk-btn--primary" disabled={busy} onClick={() => act(onPayoutSetup)}>{busy ? "Opening Stripe…" : "Set up payouts with Stripe"}</button>
+        <button type="button" className="kiosk-btn kiosk-btn--primary" disabled={busy} onClick={() => act(onPayoutSetup)}>{busy ? "Opening…" : "Set up payouts"}</button>
       ) : null}
       {error ? <p className="portal-error" role="alert">{error}</p> : null}
     </section>

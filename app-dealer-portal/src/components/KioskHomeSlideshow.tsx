@@ -14,7 +14,7 @@ const SLIDES: Slide[] = [
     id: "partners",
     eyebrow: "ESF Rewards",
     headline: "Earn 2% on every job",
-    body: "Designers, builders, and contractors: submit the jobs you send to ESF and earn 2% of the final invoice.",
+    body: "Designers, builders, and contractors: submit the jobs you send to ESF and earn 2% of the final paid invoice.",
     accent: "stone",
   },
   {
