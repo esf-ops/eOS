@@ -10,7 +10,7 @@
  *
  * Every step is stored and logged (dealer_rewards_events) for reporting.
  * Internal names (dealer_partner, rewards_account) are legacy identifiers; members never see "partner".
- * No HTTP, no email. Money only moves through an injected payouts provider; production has none yet.
+ * No HTTP, no email. Money only moves through an injected payouts provider (Stripe Global Payouts, see dealerPortalStripePayouts.mjs).
  */
 import { UniqueViolation } from "./dealerPortalStores.mjs";
 import { centralDate, looksLikeTaxId, normalizeInvoiceNumber, parseDollarsToCents, rewardCents } from "./rewardsMath.mjs";
@@ -71,7 +71,7 @@ export function programSettings(program) {
 
 /**
  * @param {{ store: any, payouts?: { onboardingLink: Function, send: Function } | null, logins?: { provision: Function, setActive: Function } | null, now?: () => Date }} deps
- * payouts: the payout provider (likely Tremendous; not built yet); a fake one in the demo.
+ * payouts: the payout provider (Stripe Global Payouts when its env is set; a fake one in the demo).
  * logins:  Supabase in production, so approving a member creates their email-code sign-in; the demo has none.
  * notify:  the "You're approved" email (dealerPortalEmails.mjs), only when DEALER_PORTAL_WELCOME_EMAIL_ENABLED=1.
  * alerts:  staff alert emails for new sign-ups and jobs (dealerPortalEmails.mjs), only when DEALER_PORTAL_STAFF_ALERTS_ENABLED=1.
@@ -197,8 +197,24 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     };
   }
 
+  /** A member back from the provider's setup page: ask once whether their bank is ready now. Never blocks the page. */
+  async function refreshPayoutSetup(member) {
+    if (!payouts?.checkReady || member.payout_status !== "pending" || !member.payout_account_ref) return member;
+    try {
+      const r = await payouts.checkReady(member.payout_account_ref);
+      if (!r.ready) return member;
+      const patch = { payout_status: "ready", payout_method_label: r.label ?? member.payout_method_label ?? null };
+      await store.update("members", { id: member.id, payout_status: "pending" }, patch);
+      await log(member.organization_id, { kind: "designer", userId: member.auth_user_id ?? null }, "member.payout_ready", "member", member.id);
+      return { ...member, ...patch };
+    } catch {
+      return member;
+    }
+  }
+
   async function designerHome(ctx) {
-    const { member, account, program } = ctx;
+    const { account, program } = ctx;
+    const member = await refreshPayoutSetup(ctx.member);
     const [regs, pays] = await Promise.all([store.list("jobs", { member_id: member.id }), store.list("payouts", { member_id: member.id })]);
     const s = programSettings(program);
     const payByReg = new Map(pays.map((p) => [p.job_id, p]));
@@ -234,7 +250,13 @@ export function createDealerPortalService({ store, payouts = null, logins = null
   /** Payout setup happens on the payout provider's own pages (bank + tax details never touch ESF). */
   async function startPayoutSetup(ctx) {
     if (!payouts) throw new DealerPortalError(503, "payouts_not_connected", "Payout setup isn't available yet.");
-    const link = await payouts.onboardingLink({ memberId: ctx.member.id, email: ctx.member.email, existingRef: ctx.member.payout_account_ref ?? null });
+    let link;
+    try {
+      link = await payouts.onboardingLink({ memberId: ctx.member.id, email: ctx.member.email, name: ctx.member.full_name, existingRef: ctx.member.payout_account_ref ?? null });
+    } catch (e) {
+      console.error(`[dealer-portal] payout setup: ${e?.message ?? e}`);
+      throw new DealerPortalError(502, "payout_setup_failed", "Payout setup isn't available right now. Try again in a few minutes.");
+    }
     await store.update("members", { id: ctx.member.id }, { payout_status: link.ready ? "ready" : "pending", payout_account_ref: link.accountRef ?? ctx.member.payout_account_ref ?? null, payout_method_label: link.label ?? ctx.member.payout_method_label ?? null });
     await log(ctx.member.organization_id, ctx.actor, "member.payout_setup", "member", ctx.member.id, { ready: Boolean(link.ready) });
     return { url: link.url ?? null };
@@ -354,6 +376,10 @@ export function createDealerPortalService({ store, payouts = null, logins = null
       rate_bps: rateOf(program),
       settings: programSettings(program),
       payouts_connected: Boolean(payouts),
+      // Real provider only: its name, "sandbox" or "production", and ESF's available payout balance (null if it can't be read).
+      payouts_provider: payouts?.name ?? null,
+      payouts_environment: payouts?.environment ?? null,
+      payouts_balance_cents: payouts?.balance ? await payouts.balance() : null,
       // A company with no one in it (emptied by a merge) drops out of the lists.
       accounts: accounts.filter((a) => members.some((m) => m.rewards_account_id === a.id) || regs.some((r) => r.rewards_account_id === a.id)).sort((a, b) => String(a.display_name).localeCompare(String(b.display_name))),
       members: members.map((m) => ({ ...m, account_name: accountById.get(m.rewards_account_id)?.display_name ?? null })),
@@ -708,7 +734,7 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     return payout;
   }
 
-  /** Finance sends one requested reward through the payout provider. Production has no provider wired yet. */
+  /** Finance sends one requested reward through the payout provider (Stripe: next-day ACH to the member's bank). */
   async function sendPayout(ctx, id, body) {
     const p = await one("payouts", { id, organization_id: ctx.organizationId }, "Payout");
     if (p.status !== "queued") throw conflict("This payout isn't waiting to be sent.");
@@ -722,11 +748,11 @@ export function createDealerPortalService({ store, payouts = null, logins = null
     try {
       result = await payouts.send({ idempotencyKey: `esf-payout-${p.id}`, accountRef: m.payout_account_ref, amountCents: Number(p.amount_cents), description: "ESF Rewards" });
     } catch (e) {
-      await store.update("payouts", { id: p.id, status: "sending" }, { status: "queued", last_error: String(e?.message ?? e).slice(0, 300) });
-      throw new DealerPortalError(502, "payout_failed", "The payout service didn't confirm this payout. Try again. It can't be paid twice.");
+      await store.update("payouts", { id: p.id, status: "sending" }, { status: "queued", last_error: String(e?.userMessage ?? e?.message ?? e).slice(0, 300) });
+      throw new DealerPortalError(502, "payout_failed", e?.userMessage ?? "The payout service didn't confirm this payout. Try again. It can't be paid twice.");
     }
     await store.update("payouts", { id: p.id, status: "sending" }, { status: "sent", sent_at: now().toISOString(), provider_ref: String(result.ref), sent_by: ctx.actor.userId, last_error: null });
-    await log(ctx.organizationId, ctx.actor, "payout.sent", "payout", p.id, { amount_cents: Number(p.amount_cents), provider_ref: String(result.ref) });
+    await log(ctx.organizationId, ctx.actor, "payout.sent", "payout", p.id, { amount_cents: Number(p.amount_cents), provider_ref: String(result.ref), provider_status: result.status ?? null });
   }
 
   return {
