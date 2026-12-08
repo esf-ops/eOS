@@ -34,6 +34,7 @@ export const DEMO_ROUTES = [
   ["PATCH", `${A}/jobs/:id`, "staff", async (s, r) => (await s.editJob(DEMO_STAFF, r.params.id, r.body), overview(s))],
   ["POST", `${A}/applications/:id`, "staff", async (s, r) => (await s.declineApplication(DEMO_STAFF, r.params.id, r.body), overview(s))],
   ["POST", `${A}/jobs/:id/review`, "staff", async (s, r) => (await s.reviewJob(DEMO_STAFF, r.params.id, r.body), overview(s))],
+  ["POST", `${A}/jobs/:id/invoice`, "staff", async (s, r) => (await s.sendInvoice(DEMO_STAFF, r.params.id, r.body), overview(s))],
   ["POST", `${A}/jobs/:id/reconcile`, "staff", async (s, r) => (await s.reconcileJob(DEMO_STAFF, r.params.id, r.body), overview(s))],
   ["POST", `${A}/payouts/:id/send`, "staff", async (s, r) => (await s.sendPayout(DEMO_STAFF, r.params.id, r.body), overview(s))]
 ];

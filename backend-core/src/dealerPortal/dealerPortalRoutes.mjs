@@ -104,6 +104,7 @@ export function attachDealerPortalRoutes(app, { service, designerIdentity, staff
   app.patch(`${A}/jobs/:id`, ...staff((c, r) => service.editJob(c, r.params.id, r.body)));
   app.post(`${A}/applications/:id`, ...staff((c, r) => service.declineApplication(c, r.params.id, r.body)));
   app.post(`${A}/jobs/:id/review`, ...staff((c, r) => service.reviewJob(c, r.params.id, r.body)));
+  app.post(`${A}/jobs/:id/invoice`, ...staff((c, r) => service.sendInvoice(c, r.params.id, r.body)));
   app.post(`${A}/jobs/:id/reconcile`, ...staff((c, r) => service.reconcileJob(c, r.params.id, r.body)));
   app.post(`${A}/payouts/:id/send`, ...staff((c, r) => service.sendPayout(c, r.params.id, r.body)));
 }
@@ -117,7 +118,7 @@ export function maybeAttachDealerPortalRoutes(app, { env = process.env, requireA
   const service = createDealerPortalService({
     store: createSupabaseStore(getSupabase),
     logins: createSupabaseMemberLogins(getSupabase),
-    // "You're approved" email: off unless the flag is on and the member app URL is known (the email links to it).
+    // Member emails ("You're approved", "Job approved", "Reward ready"): off unless the flag is on and the member app URL is known (the email links to it).
     notify: String(env[WELCOME_EMAIL_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(memberAppUrl) ? createWelcomeEmailNotifier({ appUrl: memberAppUrl }) : null,
     // Staff alerts for new sign-ups and jobs: off unless the flag is on, the staff app URL is https and someone is on the list.
     alerts: String(env[STAFF_ALERTS_FLAG] ?? "").trim() === "1" && /^https:\/\//.test(staffAppUrl) && alertTo.length ? createStaffAlertNotifier({ adminUrl: staffAppUrl, to: alertTo }) : null

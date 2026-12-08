@@ -9,7 +9,7 @@ import { attachDealerPortalRoutes, createStaffGuards, createSupabaseDesignerIden
 import { createDealerPortalService } from "./dealerPortalService.mjs";
 import { createClient } from "@supabase/supabase-js";
 import { createMemoryStore, createSupabaseStore, TABLES } from "./dealerPortalStores.mjs";
-import { buildStaffAlertEmail, buildWelcomeEmail, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients, STAFF_ALERTS_PER_HOUR } from "./dealerPortalEmails.mjs";
+import { buildStaffAlertEmail, buildJobUpdateEmail, buildWelcomeEmail, createStaffAlertNotifier, createWelcomeEmailNotifier, parseAlertRecipients, STAFF_ALERTS_PER_HOUR } from "./dealerPortalEmails.mjs";
 import { createSupabaseMemberLogins, isMemberSessionExpired, ESF_REWARDS_MEMBER_HEAD_SLUG } from "./dealerPortalLogins.mjs";
 import { normalizeInvoiceNumber, parseDollarsToCents, rewardCents, centralDate, looksLikeTaxId } from "./rewardsMath.mjs";
 import { COMPANIES, DESIGNERS, ORG, PROGRAM, STAFF_ID, createDemoPayouts, identityFor } from "./dev/dealerPortalFixtures.mjs";
@@ -606,5 +606,52 @@ if (testDb) {
   await quiet.setProgramStatus(staff, { status: "active" });
   assert.equal((await quiet.addMember(staff, { company: COMPANIES[0], email: "q@example.test", full_name: "Q" })).welcome_email, "off", "no notifier = no email");
   ok("approval email: ESF-branded, escaped, sent once on approval, failure never undoes the approval, logged, off by default");
+}
+
+// ── Final invoice sent (estimated reward) + member emails on job approval and reward ready
+{
+  const calls = [];
+  const notify = { jobApproved: async (m) => (calls.push(["approved", m]), { sent: true, messageId: "a1" }), rewardReady: async (m) => (calls.push(["ready", m]), { sent: false, error: "resend down" }) };
+  const store = await newStore();
+  const s = createDealerPortalService({ store, payouts: createDemoPayouts(), notify, now: () => new Date("2026-11-20T18:00:00Z") });
+  await s.saveSettings(staff, PROGRAM);
+  await s.setProgramStatus(staff, { status: "active" });
+  const w = { store, s };
+  const sam = await enroll(w, "sam");
+  const job = await s.submitJob(await sam(), jobBody({ job_name: "Hart kitchen" }));
+  const stage = async () => (await s.designerHome(await sam())).jobs.find((j) => j.id === job.id);
+  await rejects(s.sendInvoice(staff, job.id, { row_version: await rvOf(w, job.id), invoice_number: "50114", invoice_total: "10,000" }), "conflict", "no invoice before approval");
+  await review(w, job.id, { decision: "approved" });
+  assert.deepEqual([calls.length, calls[0][0], calls[0][1].jobName, calls[0][1].email], [1, "approved", "Hart kitchen", identityFor("sam").email], "member emailed on approval");
+  assert.equal((await stage()).stage, "approved");
+  await rejects(s.sendInvoice(staff, job.id, { row_version: await rvOf(w, job.id), invoice_number: "50114", invoice_total: "abc" }), "invalid", "invoice total required");
+  await s.sendInvoice(staff, job.id, { row_version: await rvOf(w, job.id), invoice_number: "50114", invoice_total: "10,000.00" });
+  let j = await stage();
+  assert.deepEqual([j.stage, j.estimated_reward_cents, j.reward_cents], ["invoiced", 20000, null], "final invoice sent shows a 2% estimate");
+  await s.sendInvoice(staff, job.id, { row_version: await rvOf(w, job.id), invoice_number: "50114", invoice_total: "10,500" });
+  assert.equal((await stage()).estimated_reward_cents, 21000, "invoice can be fixed before reconcile");
+  const other = await s.submitJob(await sam(), jobBody());
+  await review(w, other.id, { decision: "approved" });
+  await rejects(s.sendInvoice(staff, other.id, { row_version: await rvOf(w, other.id), invoice_number: "INV-50114", invoice_total: "100" }), "duplicate_invoice", "one job per invoice");
+  await reconcile(w, job.id, "50114", "10,512.40");
+  j = await stage();
+  assert.deepEqual([j.stage, j.reward_cents, j.estimated_reward_cents], ["ready", 21025, null], "reward locked on the final paid total");
+  assert.deepEqual([calls.length, calls[2][0], calls[2][1].rewardCents, calls[2][1].invoiceTotalCents], [3, "ready", 21025, 1051240], "member emailed when the reward is ready");
+  const evs = (await store.list("events", {})).map((e) => e.action);
+  assert.ok(evs.includes("job.invoice_sent") && evs.includes("job.invoice_fixed") && evs.includes("member.email.jobApproved") && evs.includes("member.email.rewardReady"), "logged");
+  const [failed] = await store.list("events", { action: "member.email.rewardReady" });
+  assert.equal(failed.detail.sent, false, "a failed email is logged and the reward still stands");
+
+  const a = buildJobUpdateEmail("jobApproved", { fullName: "Dana <b>Demo</b>", jobName: "Oak & <i>Ember</i> kitchen", customerName: "Jeff Smith", location: "ESF Lisbon", appUrl: "https://rewards.example.test/" });
+  assert.equal(a.subject, "Job approved: Oak & <i>Ember</i> kitchen");
+  assert.ok(!a.html.includes("<i>Ember") && a.html.includes("Oak &amp; &lt;i&gt;Ember") && a.html.includes('href="https://rewards.example.test/partners"'), "escaped, links to sign-in");
+  const r = buildJobUpdateEmail("rewardReady", { fullName: "Dana Demo", jobName: "Hart kitchen", rewardCents: 20000, invoiceTotalCents: 1000000, appUrl: "https://rewards.example.test" });
+  assert.ok(r.subject === "Your $200.00 reward is ready: Hart kitchen" && r.text.includes("Final paid invoice: $10,000.00") && !/<[a-z]/i.test(r.text));
+  const sent = [];
+  const n = createWelcomeEmailNotifier({ appUrl: "https://rewards.example.test", send: async (p) => (sent.push(p), { ok: true, messageId: "x" }) });
+  assert.deepEqual([(await n.rewardReady({ fullName: "D", email: "d@example.test", jobName: "J", rewardCents: 100 })).sent, sent[0].to], [true, ["d@example.test"]]);
+  const boom = createWelcomeEmailNotifier({ appUrl: "https://x.test", send: async () => { throw new Error("down"); } });
+  assert.deepEqual(await boom.jobApproved({ fullName: "A", email: "a@x.test", jobName: "J" }), { sent: false, error: "down" }, "never throws");
+  ok("final invoice sent: 2% estimate, fixable, one job per invoice; member emails on approval and reward ready, logged, never block");
 }
 console.log("\nall ESF Rewards tests passed");

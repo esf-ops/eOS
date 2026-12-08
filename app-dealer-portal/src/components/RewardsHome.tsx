@@ -8,18 +8,19 @@ import { PortalPage } from "./PortalPage";
 type Run = (path: string, method: string, body?: unknown) => Promise<void>;
 
 export const STAGE_LABEL: Record<Stage, string> = {
-  submitted: "Submitted", approved: "Approved", ready: "Reward ready", on_the_way: "Payout requested", paid: "Paid", declined: "Declined", withdrawn: "Withdrawn",
+  submitted: "Job submitted", approved: "Job approved", invoiced: "Final invoice sent", ready: "Reward ready", on_the_way: "Payout requested", paid: "Reward paid", declined: "Declined", withdrawn: "Withdrawn",
 };
 
-const STEPS = ["Submitted", "Approved", "Reward ready", "Paid"];
+const STEPS = ["Job submitted", "Job approved", "Final invoice sent", "Reward ready", "Reward paid"];
 /** How many steps are complete for each stage (the next one is the current step). */
-const DONE_COUNT: Partial<Record<Stage, number>> = { submitted: 1, approved: 2, ready: 3, on_the_way: 3, paid: 4 };
+const DONE_COUNT: Partial<Record<Stage, number>> = { submitted: 1, approved: 2, invoiced: 3, ready: 4, on_the_way: 4, paid: 5 };
 const CLOSED: Stage[] = ["paid", "declined", "withdrawn"];
 
 function nextStep(j: Job): string | null {
   switch (j.stage) {
     case "submitted": return j.quote_ref ? "ESF is reviewing it." : "ESF is reviewing it. Add the ESF quote # when you have it.";
-    case "approved": return "Approved. Your reward is ready once the job is installed and the invoice is paid in full.";
+    case "approved": return "Approved. Next, ESF sends the final invoice.";
+    case "invoiced": return `Final invoice sent${j.invoice_total_cents ? ` (${usd(j.invoice_total_cents)})` : ""}. Your reward is ready once it's paid in full.`;
     case "ready": return `Invoice paid in full${j.invoice_total_cents ? ` (${usd(j.invoice_total_cents)})` : ""}. Request your payout above.`;
     case "on_the_way": return j.payout_due_by ? `Payout requested. Arrives by ${when(j.payout_due_by)}.` : "Payout requested.";
     case "paid": return j.paid_at ? `Paid ${day(j.paid_at)}.` : "Paid.";
@@ -153,8 +154,8 @@ export function RewardsHome({ home, run, go, onSignOut, onPayoutSetup }: { home:
                       <span className="portal-muted">{j.customer_name} · {j.location} · {j.path === "sale" ? "Sale" : "Referral"}{j.quote_ref ? ` · #${j.quote_ref}` : ""}</span>
                     </div>
                     <div className="rw-card-amount">
-                      <span>{j.reward_cents ? usd(j.reward_cents) : "–"}</span>
-                      <small>{j.reward_cents ? "your reward" : `${rateText(program?.rate_bps)} once paid`}</small>
+                      <span>{j.reward_cents ? usd(j.reward_cents) : j.estimated_reward_cents ? usd(j.estimated_reward_cents) : "–"}</span>
+                      <small>{j.reward_cents ? "your reward" : j.estimated_reward_cents ? "estimated reward" : `${rateText(program?.rate_bps)} once paid`}</small>
                     </div>
                   </div>
                   <Tracker stage={j.stage} />

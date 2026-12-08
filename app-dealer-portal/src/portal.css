@@ -191,7 +191,7 @@ button:focus-visible, .portal-page input:focus-visible, .portal-page textarea:fo
 .portal-estimate strong { color: var(--elite-red-dark); font-size: 1.2rem; }
 .portal-form-title { font: 600 1.4rem/1.2 var(--font-display) !important; letter-spacing: 0 !important; margin: 0 0 4px; }
 .portal-pill[data-status="submitted"] { background: #eceef1; color: #3a414c; }
-.portal-pill[data-status="approved"] { background: var(--elite-red-soft); color: var(--elite-red-dark); }
+.portal-pill[data-status="approved"], .portal-pill[data-status="invoiced"] { background: var(--elite-red-soft); color: var(--elite-red-dark); }
 .portal-pill[data-status="paid"] { background: #e0f2e6; color: #0b5a2c; }
 .portal-page-head .portal-link { padding: 10px 4px; }
 .portal-form input, .portal-form select, .portal-form textarea, .portal-filters input { font-size: 16px; } /* iOS won't zoom on focus */
@@ -230,7 +230,7 @@ button:focus-visible, .portal-page input:focus-visible, .portal-page textarea:fo
 .rw-card-amount { display: grid; text-align: right; }
 .rw-card-amount span { font: 600 1.35rem var(--font-display); font-variant-numeric: tabular-nums; }
 .rw-card-amount small { color: var(--ink-soft); }
-.rw-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); }
+.rw-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); }
 .rw-track li { position: relative; display: grid; justify-items: center; gap: 6px; text-align: center; font-size: 0.82rem; color: var(--ink-soft); }
 .rw-track li::before { content: ""; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #b5bac2; background: #fff; z-index: 1; }
 .rw-track li::after { content: ""; position: absolute; top: 7px; left: calc(-50% + 9px); right: calc(50% + 9px); height: 2px; background: #d5d8dd; }

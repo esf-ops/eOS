@@ -1,4 +1,4 @@
-export type Stage = "submitted" | "approved" | "ready" | "on_the_way" | "paid" | "declined" | "withdrawn";
+export type Stage = "submitted" | "approved" | "invoiced" | "ready" | "on_the_way" | "paid" | "declined" | "withdrawn";
 export interface Job {
   id: string;
   job_name: string;
@@ -11,6 +11,7 @@ export interface Job {
   message: string | null;
   invoice_total_cents: number | null;
   reward_cents: number | null;
+  estimated_reward_cents?: number | null;
   payout_due_by: string | null;
   paid_at: string | null;
   row_version: number;
